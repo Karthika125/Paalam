@@ -1,0 +1,156 @@
+import base64
+import io
+import json
+import wave
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from app.learning.config import LearningConfig
+from app.learning.gemini import GeminiClient, GeminiError, GeminiNotConfigured
+
+
+class Answer(BaseModel):
+    value: int
+
+
+def make_client(handler, *, key="test-key"):
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    config = LearningConfig(api_key=key, model="m-text", tts_model="m-tts", stt_model="m-stt")
+    return GeminiClient(config, http=http, sleep=lambda _s: None)
+
+
+def text_reply(text, finish="STOP"):
+    return httpx.Response(
+        200, json={"candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": finish}]}
+    )
+
+
+def test_requires_api_key():
+    with pytest.raises(GeminiNotConfigured):
+        GeminiClient(LearningConfig(api_key=""))
+
+
+def test_generate_json_sends_key_header_and_json_mode_and_parses_fences():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["url"] = str(request.url)
+        seen["key"] = request.headers["x-goog-api-key"]
+        seen["body"] = json.loads(request.content)
+        return text_reply('```json\n{"value": 7}\n```')
+
+    result = make_client(handler).generate_json(system="sys", prompt="p", model=Answer)
+    assert result.value == 7
+    assert seen["url"].endswith("/models/m-text:generateContent")
+    assert seen["key"] == "test-key"
+    assert "test-key" not in seen["url"]
+    assert seen["body"]["generationConfig"]["responseMimeType"] == "application/json"
+    assert seen["body"]["systemInstruction"]["parts"][0]["text"] == "sys"
+    assert "JSON Schema" in seen["body"]["contents"][0]["parts"][0]["text"]
+
+
+def test_invalid_json_is_retried_once_with_the_error_then_succeeds():
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        return text_reply("not json" if len(calls) == 1 else '{"value": 1}')
+
+    assert make_client(handler).generate_json(system="s", prompt="p", model=Answer).value == 1
+    assert len(calls) == 2
+    assert "rejected" in calls[1]
+
+
+def test_invalid_json_twice_raises():
+    with pytest.raises(GeminiError):
+        make_client(lambda r: text_reply('{"value": "x"}')).generate_json(system="s", prompt="p", model=Answer)
+
+
+def test_check_failure_triggers_retry():
+    replies = iter(['{"value": 1}', '{"value": 2}'])
+
+    def check(parsed):
+        if parsed.value < 2:
+            raise ValueError("too small")
+
+    client = make_client(lambda r: text_reply(next(replies)))
+    assert client.generate_json(system="s", prompt="p", model=Answer, check=check).value == 2
+
+
+def test_retries_transient_status_then_succeeds():
+    statuses = iter([429, 503])
+
+    def handler(request):
+        status = next(statuses, 200)
+        return httpx.Response(status) if status != 200 else text_reply('{"value": 3}')
+
+    assert make_client(handler).generate_json(system="s", prompt="p", model=Answer).value == 3
+
+
+def test_permanent_error_is_not_retried():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(400, json={"error": {"message": "secret detail"}})
+
+    with pytest.raises(GeminiError) as info:
+        make_client(handler).generate_json(system="s", prompt="p", model=Answer)
+    assert len(calls) == 1
+    assert "secret detail" not in str(info.value)
+
+
+def test_truncated_output_is_reported_clearly():
+    with pytest.raises(GeminiError, match="MAX_TOKENS"):
+        make_client(lambda r: text_reply('{"value":', finish="MAX_TOKENS")).generate_json(
+            system="s", prompt="p", model=Answer
+        )
+
+
+def test_blocked_prompt_is_an_error():
+    handler = lambda r: httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}})
+    with pytest.raises(GeminiError, match="blocked"):
+        make_client(handler).generate_json(system="s", prompt="p", model=Answer)
+
+
+def test_transcribe_sends_inline_audio():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return text_reply("  കോശം  ")
+
+    text = make_client(handler).transcribe(b"abc", "audio/webm")
+    assert text == "കോശം"
+    assert seen["url"].endswith("/models/m-stt:generateContent")
+    inline = seen["body"]["contents"][0]["parts"][1]["inlineData"]
+    assert inline == {"mimeType": "audio/webm", "data": base64.b64encode(b"abc").decode()}
+
+
+def test_synthesize_wraps_pcm_in_wav():
+    pcm = b"\x00\x01" * 100
+    reply = {
+        "candidates": [
+            {"content": {"parts": [{"inlineData": {"mimeType": "audio/L16;rate=24000", "data": base64.b64encode(pcm).decode()}}]}}
+        ]
+    }
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=reply)
+
+    wav = make_client(handler).synthesize("hello", voice="Puck")
+    assert seen["body"]["generationConfig"]["responseModalities"] == ["AUDIO"]
+    assert seen["body"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == "Puck"
+    with wave.open(io.BytesIO(wav)) as f:
+        assert (f.getnchannels(), f.getsampwidth(), f.getframerate()) == (1, 2, 24000)
+        assert f.readframes(100) == pcm
+
+
+def test_synthesize_without_audio_raises():
+    with pytest.raises(GeminiError, match="no audio"):
+        make_client(lambda r: text_reply("only text")).synthesize("hi")

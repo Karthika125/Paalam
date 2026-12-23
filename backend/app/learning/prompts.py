@@ -1,0 +1,104 @@
+"""Prompt templates. Every prompt grounds the model in the supplied textbook context only."""
+
+from .schemas import LearningRequest, QuizGenerateRequest
+
+SYSTEM = (
+    "You are Paalam, a patient science tutor for Plus One students in Kerala who are moving from "
+    "Malayalam-medium to English-medium education.\n"
+    "Rules you must follow:\n"
+    "1. Use ONLY the textbook context supplied by the user. Never add facts, numbers or claims that the "
+    "context does not support.\n"
+    "2. If the context does not contain enough information about the topic, set context_sufficient to false "
+    "and keep the other fields short and honest about that. Never guess.\n"
+    "3. Write Malayalam in Malayalam script. Keep important scientific terms in English, and give their "
+    "Malayalam meaning when you first use them.\n"
+    "4. Be scientifically accurate. Prefer simple words and short sentences.\n"
+    "5. Output only the JSON object that was asked for."
+)
+
+BALANCE = {
+    "malayalam_heavy": (
+        "Language balance: explain almost entirely in very simple Malayalam with short sentences and everyday "
+        "comparisons. Use English only for the key scientific terms."
+    ),
+    "balanced": (
+        "Language balance: mix Malayalam and English. Explain ideas in Malayalam, and use English for scientific "
+        "terms and simple textbook phrases."
+    ),
+    "english_heavy": (
+        "Language balance: use mostly simple English. Add short Malayalam support for hard words or ideas, so the "
+        "student gradually relies less on Malayalam."
+    ),
+}
+
+LEVEL = {
+    "beginner": "Student level: beginner. Assume no prior knowledge.",
+    "intermediate": "Student level: intermediate. The student knows the basics.",
+    "advanced": "Student level: advanced. The student is comfortable and can handle precise terminology.",
+}
+
+
+def _context_block(req: LearningRequest) -> str:
+    return (
+        f"Topic: {req.topic}\n"
+        f"{BALANCE[req.language_balance]}\n"
+        f"{LEVEL[req.learning_level]}\n\n"
+        f"Textbook context:\n\"\"\"\n{req.textbook_context}\n\"\"\""
+    )
+
+
+def explain_prompt(req: LearningRequest) -> str:
+    return (
+        f"{_context_block(req)}\n\n"
+        "Task: explain this topic to the student. Fill explanation_ml with the explanation (in the requested "
+        "language balance, always including Malayalam script). Fill key_terms with the important scientific "
+        "terms: english form, malayalam meaning, and a one-line definition. Fill summary with 2 to 4 short "
+        "takeaway sentences."
+    )
+
+
+def summarise_prompt(req: LearningRequest) -> str:
+    return (
+        f"{_context_block(req)}\n\n"
+        "Task: write a short summary (2 to 4 sentences in summary), 3 to 6 key_points, and one takeaway sentence, "
+        "all in the requested language balance."
+    )
+
+
+def examples_prompt(req: LearningRequest) -> str:
+    return (
+        f"{_context_block(req)}\n\n"
+        "Task: give 1 or 2 simple worked examples with numbered steps, each connecting the concept to a familiar "
+        "situation from a Kerala student's life, in the requested language balance. Also return concept_visual: a "
+        "concept map of 4 to 8 nodes (short English label_en, Malayalam label_ml) and edges between node ids with "
+        "a short relationship label. Every edge must use existing node ids. Use only ideas from the context."
+    )
+
+
+def quiz_prompt(req: QuizGenerateRequest) -> str:
+    mcq = req.num_questions - req.short_answer_count
+    return (
+        f"{_context_block(req)}\n\n"
+        f"Task: write exactly {req.num_questions} questions that can be answered from the context: {mcq} multiple "
+        f"choice (type \"mcq\", 4 options, correct_index is the 0-based index of the right option) and "
+        f"{req.short_answer_count} short answer (type \"short\", with a model_answer of one or two sentences). "
+        "question is in simple English, question_ml is the same question in Malayalam, and explanation_ml "
+        "explains the right answer in Malayalam (keeping English terms). Options and model_answer are in English."
+    )
+
+
+def grade_prompt(topic: str, items: list[dict]) -> str:
+    lines = []
+    for item in items:
+        lines.append(
+            f"- question_id: {item['id']}\n  question: {item['question']}\n"
+            f"  model_answer: {item['model_answer']}\n  student_answer: {item['student_answer']}"
+        )
+    return (
+        f"Topic: {topic}\n\n"
+        "Grade these short answers from a Malayalam-medium student. The student may write in English, Malayalam "
+        "or a mix. Judge the scientific meaning against the model answer, not the spelling or the language.\n"
+        "For each, verdict is \"correct\", \"partial\" or \"incorrect\". feedback_ml is one or two encouraging "
+        "sentences in Malayalam (keeping English terms) that say what was right and, if needed, what to fix.\n\n"
+        + "\n".join(lines)
+    )
