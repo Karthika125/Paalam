@@ -1,8 +1,10 @@
 """High-level orchestration for textbook upload, OCR processing, indexing, and retrieval."""
 
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 import re
+import threading
 from typing import Optional
 
 from PIL import Image, UnidentifiedImageError
@@ -42,6 +44,9 @@ from .storage import (
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 ALLOWED_PDF_EXTENSIONS = {".pdf"}
 ALLOWED_EXTENSIONS = ALLOWED_IMAGE_EXTENSIONS | ALLOWED_PDF_EXTENSIONS
+# Upper bound on image size (phone cameras go up to about 50 MP). Larger images are rejected
+# with 400 before any decoding, instead of failing later as a server error.
+MAX_IMAGE_PIXELS = 60_000_000
 
 _QUERY_PREFIX_RE = re.compile(
     r"^(?:explain|describe|define|what is|what are|tell me about|how does|how do|why is|why are|give)\s+(?:the\s+)?(?:function(?:s)?\s+of\s+(?:the\s+)?)?",
@@ -107,7 +112,16 @@ def _validate_upload_bytes(filename: str, data: bytes, max_bytes: int) -> str:
     if ext in ALLOWED_IMAGE_EXTENSIONS:
         try:
             with Image.open(BytesIO(data)) as img:
+                width, height = img.size
+                if width * height > MAX_IMAGE_PIXELS:
+                    raise TextbookServiceError(
+                        400,
+                        f"Image '{filename}' is too large ({width}x{height}). "
+                        f"Use a photo under {MAX_IMAGE_PIXELS // 1_000_000} megapixels.",
+                    )
                 img.verify()
+        except Image.DecompressionBombError as exc:
+            raise TextbookServiceError(400, f"Image '{filename}' has too many pixels to process safely.") from exc
         except (UnidentifiedImageError, OSError, SyntaxError) as exc:
             raise TextbookServiceError(
                 400,
@@ -121,6 +135,36 @@ def _validate_upload_bytes(filename: str, data: bytes, max_bytes: int) -> str:
             f"Uploaded file '{filename}' is not a valid PDF document.",
         )
     return "pdf"
+
+
+def _count_pdf_pages(data: bytes) -> int:
+    """Pages in a PDF, so upload can reserve a page range for it. Falls back to 1 when the
+    PDF cannot be parsed here; processing then reports the extraction problem."""
+    try:
+        from pypdf import PdfReader
+
+        return max(len(PdfReader(BytesIO(data)).pages), 1)
+    except Exception:  # noqa: BLE001 - any parse failure just means "unknown"
+        return 1
+
+
+def _last_page(entry: UploadedPageRecord) -> int:
+    return entry.page + max(entry.page_count, 1) - 1
+
+
+# Uploads and processing of the same chapter are serialised, so a page uploaded while the
+# chapter is being processed is not lost when processing saves its result. This protects a
+# single server process (one uvicorn worker), which is how the prototype is run.
+_CHAPTER_LOCKS: dict[str, threading.Lock] = {}
+_CHAPTER_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _chapter_lock(chapter_id: str):
+    with _CHAPTER_LOCKS_GUARD:
+        lock = _CHAPTER_LOCKS.setdefault(chapter_id, threading.Lock())
+    with lock:
+        yield
 
 
 class TextbookService:
@@ -190,17 +234,43 @@ class TextbookService:
                 resolved_id = validate_chapter_id(chapter_id)
             except ValueError as exc:
                 raise TextbookServiceError(400, str(exc)) from exc
-            record = self.store.load_chapter(resolved_id)
-            if record is None:
-                record = ChapterRecord(
-                    chapter_id=resolved_id,
-                    title=clean_title,
-                    status="uploaded",
-                    created_at=now,
-                    updated_at=now,
-                )
+            is_new_id = False
         else:
             resolved_id = generate_chapter_id(clean_title or safe_filename)
+            is_new_id = True
+
+        page_count = _count_pdf_pages(data) if file_kind == "pdf" else 1
+
+        with _chapter_lock(resolved_id):
+            return self._store_upload(
+                resolved_id=resolved_id,
+                is_new_id=is_new_id,
+                clean_title=clean_title,
+                safe_filename=safe_filename,
+                content_type=content_type,
+                data=data,
+                file_kind=file_kind,
+                page=page,
+                page_count=page_count,
+                now=now,
+            )
+
+    def _store_upload(
+        self,
+        *,
+        resolved_id: str,
+        is_new_id: bool,
+        clean_title: Optional[str],
+        safe_filename: str,
+        content_type: str,
+        data: bytes,
+        file_kind: str,
+        page: Optional[int],
+        page_count: int,
+        now: str,
+    ) -> UploadResponseData:
+        record = None if is_new_id else self.store.load_chapter(resolved_id)
+        if record is None:
             record = ChapterRecord(
                 chapter_id=resolved_id,
                 title=clean_title,
@@ -215,9 +285,20 @@ class TextbookService:
         if page is not None:
             page_num = page
             page_source = "user_provided"
+            # Re-uploading the same start page replaces it; any other overlap would make two
+            # different passages cite the same page number.
+            new_last = page_num + page_count - 1
+            for existing in record.pages:
+                if existing.page == page_num:
+                    continue
+                if existing.page <= new_last and page_num <= _last_page(existing):
+                    raise TextbookServiceError(
+                        409,
+                        f"Pages {page_num}-{new_last} overlap pages {existing.page}-{_last_page(existing)} "
+                        f"already uploaded ('{existing.filename}'). Choose a different page number.",
+                    )
         else:
-            existing_max = max((p.page for p in record.pages), default=0)
-            page_num = existing_max + 1
+            page_num = max((_last_page(p) for p in record.pages), default=0) + 1
             page_source = "pdf_page" if file_kind == "pdf" else "upload_sequence"
 
         dest = self.store.save_upload(resolved_id, page_num, safe_filename, data)
@@ -225,6 +306,7 @@ class TextbookService:
 
         page_entry = UploadedPageRecord(
             page=page_num,
+            page_count=page_count,
             page_source=page_source,
             filename=safe_filename,
             stored_path=rel_path,
@@ -275,6 +357,15 @@ class TextbookService:
                 pass
 
     def process_chapter(self, chapter_id: str) -> ProcessResponseData:
+        try:
+            safe_id = validate_chapter_id(chapter_id)
+        except ValueError as exc:
+            raise TextbookServiceError(400, str(exc)) from exc
+        # Held for the whole run so an upload cannot land between load and save and be lost.
+        with _chapter_lock(safe_id):
+            return self._process_locked(safe_id)
+
+    def _process_locked(self, chapter_id: str) -> ProcessResponseData:
         record = self._require_chapter(chapter_id)
         if not record.pages:
             raise TextbookServiceError(400, f"Chapter '{record.chapter_id}' has no uploaded pages.")
@@ -621,6 +712,7 @@ class TextbookService:
         pages = [
             PageSummary(
                 page=p.page,
+                page_count=p.page_count,
                 page_source=p.page_source,
                 filename=p.filename,
                 file_kind=p.file_kind,

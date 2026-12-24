@@ -13,13 +13,17 @@ _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
 _BLANK_LINE_SPLIT_RE = re.compile(r"\n\s*\n")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _NUMBERED_HEADING_RE = re.compile(r"^(\d+(?:\.\d+)*)\s+([A-Z].*)")
-_CHAPTER_HEADER_NUM_RE = re.compile(r"^\d+\s+[A-Z0-9:\s,'()-]{6,}$")
 _LIST_ITEM_RE = re.compile(r"^(?:[-*•·]|\d+[.)]|\([a-z0-9]+\))\s+")
 _FIGURE_CAPTION_RE = re.compile(r"\b(?:figure|fig\.?)\s*\d+(?:\.\d+)?\b", re.IGNORECASE)
 _FIGURE_CAPTION_START_RE = re.compile(r"^(?:figure|fig\.?)\s*\d+(?:\.\d+)?\b", re.IGNORECASE)
 _PAGE_NUM_ONLY_RE = re.compile(r"^\d{1,4}$")
 _TRAILING_PAGE_NUM_RE = re.compile(r"\s+\d{1,4}$")
-_SPLIT_SECTION_NUM_RE = re.compile(r"(\d+\.)\s+(?=\d)")
+# Repairs an OCR-split section number at the start of a heading line ("8. 5 CELL ORGANELLES"
+# -> "8.5 CELL ORGANELLES"). Anchored and followed by a capitalised word, so body text such as
+# "in 1665. 13 years later" or "pH 7. 5 ml" is never joined.
+_SPLIT_SECTION_NUM_RE = re.compile(r"^(\d{1,2}(?:\.\d{1,2})*\.)\s+(?=\d{1,2}(?:\.\d+)*\s+[A-Z])")
+_SECTION_NUMBERED_RE = re.compile(r"^\d+\.\d+")
+_LEADING_NUM_RE = re.compile(r"^\d{1,4}\s+")
 _GLUED_SECTION_NUM_RE = re.compile(r"^(\d+(?:\.\d+)+)(?=[A-Z][a-z])")
 _GLUED_SENTENCE_PERIOD_RE = re.compile(r"([a-z])\.([A-Z][a-z])")
 _GLUED_FIGURE_NUM_RE = re.compile(r"\b(Figure|Fig\.)(\d)", re.IGNORECASE)
@@ -111,20 +115,27 @@ def is_running_header_or_page_number(
     alpha_chars = [c for c in without_trailing_num if c.isalpha()]
     if not alpha_chars:
         return False
+    # A section-numbered line ("8.5 CELL ORGANELLES") is a real heading, never a running header.
+    if _SECTION_NUMBERED_RE.match(without_trailing_num):
+        return False
+    had_page_number = without_trailing_num != stripped
+    core = _LEADING_NUM_RE.sub("", without_trailing_num).strip()
+    had_page_number = had_page_number or core != without_trailing_num
 
-    # Matches explicit chapter title (handles missing spaces/punctuation in OCR like "CELL:THEUNITOFLIFE 93")
+    # The chapter title on its own, optionally with a page number (handles OCR like "CELL:THEUNITOFLIFE 93").
+    # Only a near-exact match counts, so body text that merely mentions the title is kept.
     if chapter_title and chapter_title.strip():
         norm_title = _norm_alpha(chapter_title)
-        norm_block = _norm_alpha(without_trailing_num)
-        if norm_title and len(norm_title) >= 6 and (norm_block == norm_title or norm_title in norm_block):
+        norm_core = _norm_alpha(core)
+        if norm_title and len(norm_title) >= 6 and norm_title in norm_core and len(norm_core) - len(norm_title) <= 4:
             return True
 
-    # Running ALL-CAPS chapter header line near page edge (e.g., "CELL: THE UNIT OF LIFE" or "8 CELL: THE UNIT OF LIFE")
-    if without_trailing_num.isupper() and len(without_trailing_num.split()) >= 2:
+    # ALL-CAPS banner near the page edge, but only with a header signal: a page or chapter
+    # number ("8 CELL: THE UNIT OF LIFE", "CELL ORGANELLES 93") or a colon ("CELL: THE UNIT OF LIFE").
+    # A plain ALL-CAPS line is left for is_heading, because section headings look the same.
+    if core.isupper() and len(core.split()) >= 2 and (had_page_number or ":" in core):
         return True
-    if _CHAPTER_HEADER_NUM_RE.match(without_trailing_num) and without_trailing_num.isupper():
-        return True
-    if without_trailing_num.isupper() and ":" in without_trailing_num and len(alpha_chars) >= 8:
+    if core.isupper() and ":" in core and len(alpha_chars) >= 8:
         return True
 
     return False
