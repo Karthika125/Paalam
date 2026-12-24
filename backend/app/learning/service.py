@@ -1,9 +1,9 @@
 """Learning services: turn textbook context into bilingual, adaptive learning content."""
 
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Callable, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -31,6 +31,8 @@ from .schemas import (
 )
 
 _MALAYALAM = re.compile(r"[\u0D00-\u0D7F]")
+
+R = TypeVar("R", bound=LearningRequest)
 
 
 # --- what the model is asked to return (never includes sources) ----------------------
@@ -79,13 +81,52 @@ def _require_malayalam(draft: _ExplainDraft) -> None:
         raise ValueError("explanation_ml must contain Malayalam script")
 
 
+NOT_IN_TEXTBOOK_ML = (
+    "ഈ വിഷയം കണ്ടെത്തിയ പാഠപുസ്തക ഭാഗത്ത് ഇല്ല. "
+    "മറ്റൊരു ചോദ്യം ചോദിക്കുക അല്ലെങ്കിൽ ശരിയായ പേജ് അപ്‌ലോഡ് ചെയ്യുക."
+)
+
+
+def _has_context(req: LearningRequest) -> bool:
+    return bool(req.textbook_context.strip())
+
+
+def _quiz_matches(req: QuizGenerateRequest) -> Callable[[_QuizDraft], None]:
+    def check(draft: _QuizDraft) -> None:
+        if not draft.context_sufficient:
+            return
+        shorts = sum(1 for q in draft.questions if q.type == "short")
+        if len(draft.questions) != req.num_questions or shorts != req.short_answer_count:
+            raise ValueError(
+                f"expected {req.num_questions} questions with {req.short_answer_count} short answer, "
+                f"got {len(draft.questions)} with {shorts}"
+            )
+
+    return check
+
+
 class LearningService:
-    def __init__(self, llm: LLM) -> None:
+    def __init__(self, llm: LLM, max_context_chars: int = 16000) -> None:
         self.llm = llm
+        self.max_context_chars = max_context_chars
+
+    def _trimmed(self, req: R) -> R:
+        """Cap the textbook context so prompts stay within a sensible size."""
+        if len(req.textbook_context) <= self.max_context_chars:
+            return req
+        return req.model_copy(update={"textbook_context": req.textbook_context[: self.max_context_chars]})
 
     # --- single-topic content ------------------------------------------------------
 
     def explain(self, req: LearningRequest) -> ExplainResponse:
+        if not _has_context(req):
+            return ExplainResponse(
+                topic=req.topic,
+                explanation_ml=NOT_IN_TEXTBOOK_ML,
+                grounded=False,
+                language_balance=req.language_balance,
+            )
+        req = self._trimmed(req)
         draft = self.llm.generate_json(
             system=prompts.SYSTEM,
             prompt=prompts.explain_prompt(req),
@@ -103,6 +144,9 @@ class LearningService:
         )
 
     def summarise(self, req: LearningRequest) -> SummariseResponse:
+        if not _has_context(req):
+            return SummariseResponse(topic=req.topic, grounded=False)
+        req = self._trimmed(req)
         draft = self.llm.generate_json(
             system=prompts.SYSTEM, prompt=prompts.summarise_prompt(req), model=_SummaryDraft
         )
@@ -116,30 +160,42 @@ class LearningService:
         )
 
     def examples(self, req: LearningRequest) -> ExamplesResponse:
+        if not _has_context(req):
+            return ExamplesResponse(topic=req.topic, grounded=False)
+        req = self._trimmed(req)
         draft = self.llm.generate_json(
             system=prompts.SYSTEM, prompt=prompts.examples_prompt(req), model=_ExamplesDraft
         )
+        if not draft.context_sufficient:
+            # Never present examples or a diagram for content the textbook did not support.
+            return ExamplesResponse(topic=req.topic, grounded=False)
         return ExamplesResponse(
             topic=req.topic,
             examples=draft.examples,
             concept_visual=draft.concept_visual,
-            sources=req.sources if draft.context_sufficient else [],
-            grounded=draft.context_sufficient,
+            sources=req.sources,
+            grounded=True,
         )
 
     # --- quiz --------------------------------------------------------------------------
 
     def quiz_generate(self, req: QuizGenerateRequest) -> QuizResponse:
-        draft = self.llm.generate_json(system=prompts.SYSTEM, prompt=prompts.quiz_prompt(req), model=_QuizDraft)
+        if not _has_context(req):
+            return QuizResponse(topic=req.topic, grounded=False)
+        req = self._trimmed(req)
+        draft = self.llm.generate_json(
+            system=prompts.SYSTEM,
+            prompt=prompts.quiz_prompt(req),
+            model=_QuizDraft,
+            check=_quiz_matches(req),
+        )
+        if not draft.context_sufficient:
+            # Never quiz a student on content the textbook did not support.
+            return QuizResponse(topic=req.topic, grounded=False)
         questions = [
             QuizQuestion(id=f"q{i}", **q.model_dump()) for i, q in enumerate(draft.questions, start=1)
         ]
-        return QuizResponse(
-            topic=req.topic,
-            questions=questions,
-            sources=req.sources if draft.context_sufficient else [],
-            grounded=draft.context_sufficient,
-        )
+        return QuizResponse(topic=req.topic, questions=questions, sources=req.sources, grounded=True)
 
     def quiz_evaluate(self, req: QuizEvaluateRequest) -> QuizEvaluateResponse:
         answers = {a.question_id: a for a in req.answers}
@@ -222,15 +278,21 @@ class LearningService:
         return adapt(score_percent)
 
     def offline_pack(self, req: OfflinePackRequest) -> OfflinePack:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            explanation = pool.submit(self.explain, req)
-            examples = pool.submit(self.examples, req)
-            quiz = pool.submit(self.quiz_generate, req)
-            explanation_result, examples_result, quiz_result = (
-                explanation.result(),
-                examples.result(),
-                quiz.result(),
-            )
+        pool = ThreadPoolExecutor(max_workers=3)
+        try:
+            futures = [
+                pool.submit(self.explain, req),
+                pool.submit(self.examples, req),
+                pool.submit(self.quiz_generate, req),
+            ]
+            done, _pending = wait(futures, return_when=FIRST_EXCEPTION)
+            for future in done:
+                if future.exception() is not None:
+                    raise future.exception()  # fail fast; do not wait for the others
+            explanation_result, examples_result, quiz_result = (f.result() for f in futures)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        grounded_any = explanation_result.grounded or examples_result.grounded or quiz_result.grounded
         return OfflinePack(
             generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             topic=req.topic,
@@ -239,5 +301,5 @@ class LearningService:
             explanation=explanation_result,
             examples=examples_result,
             quiz=quiz_result,
-            sources=explanation_result.sources,
+            sources=req.sources if grounded_any else [],
         )

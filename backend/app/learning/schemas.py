@@ -66,10 +66,14 @@ class ConceptVisual(BaseModel):
 
 class LearningRequest(BaseModel):
     """Textbook context for a topic. Filled from POST /api/textbook/retrieve:
-    `data.content` becomes `textbook_context`, `data.sources` is passed through."""
+    `data.content` becomes `textbook_context`, `data.sources` is passed through.
+
+    An empty context is allowed (retrieve returns "" when nothing matched); the
+    response is then `grounded: false` and no AI call is made. Long context is
+    accepted and trimmed before prompting."""
 
     topic: str = Field(min_length=1, max_length=200)
-    textbook_context: str = Field(min_length=1, max_length=12000)
+    textbook_context: str = Field(default="", max_length=60000)
     sources: list[SourceRef] = Field(default_factory=list)
     learning_level: LearningLevel = "beginner"
     language_balance: LanguageBalance = "balanced"
@@ -173,6 +177,16 @@ class QuizEvaluateRequest(BaseModel):
     topic: str = Field(min_length=1, max_length=200)
     questions: list[QuizQuestion] = Field(min_length=1)
     answers: list[StudentAnswer] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> "QuizEvaluateRequest":
+        question_ids = [q.id for q in self.questions]
+        if len(set(question_ids)) != len(question_ids):
+            raise ValueError("question ids must be unique")
+        answer_ids = [a.question_id for a in self.answers]
+        if len(set(answer_ids)) != len(answer_ids):
+            raise ValueError("each question can only be answered once")
+        return self
 
 
 class QuestionResult(BaseModel):

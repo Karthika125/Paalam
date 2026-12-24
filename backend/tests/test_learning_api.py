@@ -57,9 +57,30 @@ def test_model_cannot_inject_sources():
     assert data["sources"] == REQUEST["sources"]
 
 
-def test_empty_context_is_422_envelope():
+@pytest.mark.parametrize("path", ["explain", "summarise", "examples", "quiz/generate"])
+def test_empty_context_is_ungrounded_without_ai_call(path):
+    # /api/textbook/retrieve returns content "" when nothing matched.
+    llm = use(FakeLLM())
+    res = client.post(f"/api/learning/{path}", json={**REQUEST, "textbook_context": "   "})
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["grounded"] is False
+    assert data["sources"] == []
+    assert llm.prompts == []
+
+
+def test_long_context_is_accepted_and_trimmed_before_prompting(monkeypatch):
+    monkeypatch.setenv("LEARNING_MAX_CONTEXT_CHARS", "1000")
+    llm = use(FakeLLM({"_ExplainDraft": EXPLAIN_JSON}))
+    long_context = "cell membrane " * 1500  # about 21000 characters, more than top_k=20 retrieval
+    res = client.post("/api/learning/explain", json={**REQUEST, "textbook_context": long_context})
+    assert res.status_code == 200
+    assert len(llm.prompts[0]) < 3000
+
+
+def test_invalid_request_is_422_envelope():
     use(FakeLLM())
-    res = client.post("/api/learning/explain", json={**REQUEST, "textbook_context": ""})
+    res = client.post("/api/learning/explain", json={**REQUEST, "topic": ""})
     assert res.status_code == 422
     assert res.json()["success"] is False
 
@@ -135,6 +156,29 @@ def test_quiz_generate_rejects_malformed_mcq():
     # The fake validates like the real client; an out-of-range answer index never reaches the student.
     with pytest.raises(ValidationError):
         client.post("/api/learning/quiz/generate", json={**REQUEST, "num_questions": 1})
+
+
+def test_quiz_with_wrong_question_count_is_rejected():
+    use(FakeLLM({"_QuizDraft": QUESTIONS_JSON}))  # 2 questions, 1 short
+    # The check rejects it; the real client then retries once and returns 502.
+    with pytest.raises(ValueError, match="expected 5 questions"):
+        client.post("/api/learning/quiz/generate", json={**REQUEST, "num_questions": 5})
+
+
+def test_ungrounded_quiz_has_no_questions():
+    use(FakeLLM({"_QuizDraft": {**QUESTIONS_JSON, "context_sufficient": False}}))
+    data = client.post("/api/learning/quiz/generate", json={**REQUEST, "num_questions": 2}).json()["data"]
+    assert data["grounded"] is False
+    assert data["questions"] == [] and data["sources"] == []
+
+
+def test_evaluate_rejects_duplicate_question_ids():
+    quiz = _quiz_for_evaluation()
+    quiz["questions"].append({**quiz["questions"][0]})
+    use(FakeLLM())
+    assert client.post("/api/learning/quiz/evaluate", json=quiz).status_code == 422
+    twice = {**_quiz_for_evaluation(), "answers": [{"question_id": "q1", "selected_index": 0}] * 2}
+    assert client.post("/api/learning/quiz/evaluate", json=twice).status_code == 422
 
 
 def _quiz_for_evaluation():
@@ -232,25 +276,87 @@ def test_offline_pack_combines_everything():
     assert data["generated_at"]
 
 
+def test_offline_pack_keeps_sources_when_only_part_is_grounded():
+    use(
+        FakeLLM(
+            {
+                "_ExplainDraft": {"context_sufficient": False, "explanation_ml": "ഇല്ല", "summary": []},
+                "_ExamplesDraft": {"context_sufficient": True, "examples": []},
+                "_QuizDraft": QUESTIONS_JSON,
+            }
+        )
+    )
+    data = client.post("/api/learning/offline-pack", json={**REQUEST, "num_questions": 2}).json()["data"]
+    assert data["explanation"]["grounded"] is False
+    assert data["quiz"]["sources"] == REQUEST["sources"]
+    assert data["sources"] == REQUEST["sources"]
+
+
+def test_offline_pack_fails_with_502_when_one_part_fails():
+    from app.learning.gemini import GeminiError
+
+    use(
+        FakeLLM(
+            {
+                "_ExplainDraft": EXPLAIN_JSON,
+                "_ExamplesDraft": GeminiError("examples failed"),
+                "_QuizDraft": QUESTIONS_JSON,
+            }
+        )
+    )
+    res = client.post("/api/learning/offline-pack", json={**REQUEST, "num_questions": 2})
+    assert res.status_code == 502
+    assert res.json()["error"] == "examples failed"
+
+
 # --- speech -----------------------------------------------------------------------------
 
 
-def test_transcribe_returns_text_and_keeps_nothing_on_disk(tmp_path, monkeypatch):
+def test_transcribe_reads_raw_audio_body_and_keeps_nothing_on_disk(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     llm = use(FakeLLM())
-    res = client.post("/api/speech/transcribe", files={"file": ("q.webm", b"\x01\x02\x03", "audio/webm;codecs=opus")})
+    res = client.post(
+        "/api/speech/transcribe", content=b"\x01\x02\x03", headers={"Content-Type": "audio/x-wav"}
+    )
     assert res.status_code == 200
     assert res.json()["data"]["text"] == "കോശസ്തരം എന്നാൽ എന്ത്?"
-    assert llm.transcribed == [(3, "audio/webm")]
+    assert llm.transcribed == [(3, "audio/wav")]  # alias normalised to the documented type
+    assert llm.ran_on_event_loop is False
     assert list(tmp_path.iterdir()) == []
 
 
-def test_transcribe_rejects_bad_uploads(monkeypatch):
+def test_transcribe_rejects_unsupported_types_including_browser_webm():
     use(FakeLLM())
-    assert client.post("/api/speech/transcribe", files={"file": ("a.txt", b"hi", "text/plain")}).status_code == 415
-    assert client.post("/api/speech/transcribe", files={"file": ("a.wav", b"", "audio/wav")}).status_code == 400
-    monkeypatch.setenv("SPEECH_MAX_AUDIO_MB", "0")
-    assert client.post("/api/speech/transcribe", files={"file": ("a.wav", b"x", "audio/wav")}).status_code == 413
+    for content_type in ("text/plain", "audio/webm;codecs=opus", "audio/mp4", ""):
+        res = client.post("/api/speech/transcribe", content=b"x", headers={"Content-Type": content_type})
+        assert res.status_code == 415, content_type
+        assert res.json()["success"] is False
+
+
+def test_transcribe_rejects_empty_and_oversized_audio(monkeypatch):
+    use(FakeLLM())
+    assert client.post("/api/speech/transcribe", content=b"", headers={"Content-Type": "audio/wav"}).status_code == 400
+    monkeypatch.setenv("SPEECH_MAX_AUDIO_MB", "1")
+    big = b"x" * (1024 * 1024 + 1)
+    assert client.post("/api/speech/transcribe", content=big, headers={"Content-Type": "audio/wav"}).status_code == 413
+
+
+def test_transcribe_size_limit_applies_without_content_length(monkeypatch):
+    use(FakeLLM())
+    monkeypatch.setenv("SPEECH_MAX_AUDIO_MB", "1")
+
+    def chunks():
+        for _ in range(3):
+            yield b"x" * (512 * 1024)
+
+    res = client.post("/api/speech/transcribe", content=chunks(), headers={"Content-Type": "audio/wav"})
+    assert res.status_code == 413
+
+
+def test_transcribe_ai_failure_is_502():
+    use(failing())
+    res = client.post("/api/speech/transcribe", content=b"abc", headers={"Content-Type": "audio/wav"})
+    assert res.status_code == 502
 
 
 def test_synthesize_returns_base64_audio():

@@ -5,6 +5,7 @@ network. The API key is read from the environment only and sent as a header.
 """
 
 import base64
+import binascii
 import io
 import json
 import logging
@@ -23,6 +24,23 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 _RETRY_STATUS = {429, 500, 502, 503, 504}
+
+# Audio types Gemini documents for inline audio. Browsers' default MediaRecorder
+# output (audio/webm in Chrome, audio/mp4 in Safari) is not on this list, so the
+# frontend should encode the recording as WAV before uploading.
+SUPPORTED_AUDIO = {
+    "audio/wav": "audio/wav",
+    "audio/x-wav": "audio/wav",
+    "audio/wave": "audio/wav",
+    "audio/mp3": "audio/mp3",
+    "audio/mpeg": "audio/mp3",
+    "audio/aiff": "audio/aiff",
+    "audio/x-aiff": "audio/aiff",
+    "audio/aac": "audio/aac",
+    "audio/ogg": "audio/ogg",
+    "audio/flac": "audio/flac",
+    "audio/x-flac": "audio/flac",
+}
 
 
 class GeminiError(Exception):
@@ -97,7 +115,13 @@ class GeminiClient:
                 last_error = f"network error: {exc.__class__.__name__}"
             else:
                 if response.status_code == 200:
-                    return response.json()
+                    try:
+                        payload = response.json()
+                    except ValueError as exc:
+                        raise GeminiError("The AI service returned an unreadable response.") from exc
+                    if not isinstance(payload, dict):
+                        raise GeminiError("The AI service returned an unreadable response.")
+                    return payload
                 last_error = f"HTTP {response.status_code}"
                 if response.status_code not in _RETRY_STATUS:
                     raise GeminiError(f"Gemini request failed ({last_error}).")
@@ -121,10 +145,15 @@ class GeminiClient:
             raise GeminiError("The AI service returned an empty response.")
         return parts
 
+    def _add_thinking(self, generation_config: dict) -> None:
+        if self.config.thinking_budget is not None:
+            generation_config["thinkingConfig"] = {"thinkingBudget": self.config.thinking_budget}
+
     # --- text / JSON ------------------------------------------------------------
 
     def _generate_text(self, *, system: str, prompt: str, json_mode: bool, model: Optional[str] = None) -> str:
         generation_config: dict = {"maxOutputTokens": self.config.max_output_tokens, "temperature": 0.4}
+        self._add_thinking(generation_config)
         if json_mode:
             generation_config["responseMimeType"] = "application/json"
         body = {
@@ -184,8 +213,9 @@ class GeminiClient:
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048},
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 4096},
         }
+        self._add_thinking(body["generationConfig"])
         payload = self._post(self.config.stt_model, body)
         return "".join(part.get("text", "") for part in self._parts(payload)).strip()
 
@@ -203,5 +233,9 @@ class GeminiClient:
         for part in self._parts(payload):
             inline = part.get("inlineData")
             if inline and inline.get("data"):
-                return pcm_to_wav(base64.b64decode(inline["data"]))
+                try:
+                    pcm = base64.b64decode(inline["data"], validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise GeminiError("The AI service returned unreadable audio.") from exc
+                return pcm_to_wav(pcm)
         raise GeminiError("The AI service returned no audio.")

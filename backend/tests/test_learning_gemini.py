@@ -151,6 +151,56 @@ def test_synthesize_wraps_pcm_in_wav():
         assert f.readframes(100) == pcm
 
 
+def test_unreadable_200_body_is_a_gemini_error():
+    handler = lambda r: httpx.Response(200, content=b"<html>proxy error</html>")
+    with pytest.raises(GeminiError, match="unreadable"):
+        make_client(handler).generate_json(system="s", prompt="p", model=Answer)
+
+
+def test_bad_base64_audio_is_a_gemini_error():
+    reply = {"candidates": [{"content": {"parts": [{"inlineData": {"data": "not base64!!"}}]}}]}
+    with pytest.raises(GeminiError, match="unreadable audio"):
+        make_client(lambda r: httpx.Response(200, json=reply)).synthesize("hi")
+
+
+def test_thinking_is_off_by_default_for_json_and_transcribe():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return text_reply('{"value": 1}')
+
+    client = make_client(handler)
+    client.generate_json(system="s", prompt="p", model=Answer)
+    client.transcribe(b"a", "audio/wav")
+    for body in bodies:
+        assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_thinking_setting_can_be_omitted(monkeypatch):
+    monkeypatch.setenv("GEMINI_THINKING_BUDGET", "off")
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return text_reply('{"value": 1}')
+
+    config = LearningConfig(api_key="k")
+    assert config.thinking_budget is None
+    GeminiClient(config, http=httpx.Client(transport=httpx.MockTransport(handler))).generate_json(
+        system="s", prompt="p", model=Answer
+    )
+    assert "thinkingConfig" not in seen["body"]["generationConfig"]
+
+
+def test_blank_model_env_falls_back_for_speech_to_text(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "")
+    monkeypatch.delenv("GEMINI_STT_MODEL", raising=False)
+    config = LearningConfig(api_key="k")
+    assert config.model == "gemini-2.5-flash"
+    assert config.stt_model == "gemini-2.5-flash"
+
+
 def test_synthesize_without_audio_raises():
     with pytest.raises(GeminiError, match="no audio"):
         make_client(lambda r: text_reply("only text")).synthesize("hi")

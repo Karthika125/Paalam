@@ -7,12 +7,13 @@ Gemini failures become 502, a missing key becomes 503.
 import base64
 import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from app.schemas import Envelope, ok
 
 from .config import get_learning_config
-from .gemini import GeminiClient, GeminiError, GeminiNotConfigured, LLM
+from .gemini import SUPPORTED_AUDIO, GeminiClient, GeminiError, GeminiNotConfigured, LLM
 from .schemas import (
     AdaptRequest,
     AdaptResponse,
@@ -47,7 +48,7 @@ def get_llm() -> LLM:
 
 
 def get_service(llm: LLM = Depends(get_llm)) -> LearningService:
-    return LearningService(llm)
+    return LearningService(llm, max_context_chars=get_learning_config().max_context_chars)
 
 
 def _run(call):
@@ -97,20 +98,54 @@ def offline_pack(req: OfflinePackRequest, service: LearningService = Depends(get
 # --- speech ----------------------------------------------------------------------------
 
 
-@speech_router.post("/transcribe", response_model=Envelope[TranscribeResponse])
-async def transcribe(file: UploadFile = File(..., description="Short voice recording (webm, ogg, mp3, wav, m4a)"),
-                     llm: LLM = Depends(get_llm)):
-    """Voice question to text. The recording is processed in memory and never stored."""
+_TRANSCRIBE_BODY = {
+    "requestBody": {
+        "required": True,
+        "description": "Raw audio bytes as the request body (not multipart). Content-Type must be the audio type.",
+        "content": {mime: {"schema": {"type": "string", "format": "binary"}} for mime in sorted(set(SUPPORTED_AUDIO.values()))},
+    }
+}
+
+
+@speech_router.post("/transcribe", response_model=Envelope[TranscribeResponse], openapi_extra=_TRANSCRIBE_BODY)
+async def transcribe(request: Request, llm: LLM = Depends(get_llm)):
+    """Voice question to text.
+
+    The body is the raw recording (for example `Content-Type: audio/wav`). It is
+    read from the stream into memory only, never written to disk, and the size
+    limit is enforced while reading. Browser MediaRecorder output (webm/mp4) is
+    not a documented Gemini input type: encode the recording as WAV first."""
     config = get_learning_config()
-    mime = (file.content_type or "").split(";")[0].strip().lower()
-    if not mime.startswith("audio/"):
-        raise HTTPException(status_code=415, detail="Upload an audio file.")
-    audio = await file.read(config.max_audio_mb * 1024 * 1024 + 1)
-    if not audio:
-        raise HTTPException(status_code=400, detail="The audio file is empty.")
-    if len(audio) > config.max_audio_mb * 1024 * 1024:
-        raise HTTPException(status_code=413, detail=f"Audio is larger than {config.max_audio_mb} MB.")
-    return _run(lambda: TranscribeResponse(text=llm.transcribe(audio, mime)))
+    limit = config.max_audio_mb * 1024 * 1024
+    raw_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    mime = SUPPORTED_AUDIO.get(raw_type)
+    if mime is None:
+        raise HTTPException(
+            status_code=415,
+            detail="Send WAV, MP3, AAC, OGG, FLAC or AIFF audio. Convert browser webm/mp4 recordings to WAV first.",
+        )
+    too_large = f"Audio is larger than {config.max_audio_mb} MB."
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail=too_large)
+
+    buffer = bytearray()
+    async for chunk in request.stream():
+        buffer.extend(chunk)
+        if len(buffer) > limit:
+            raise HTTPException(status_code=413, detail=too_large)
+    if not buffer:
+        raise HTTPException(status_code=400, detail="The audio is empty.")
+
+    audio = bytes(buffer)
+    buffer.clear()
+    try:
+        # The Gemini call blocks, so run it off the event loop.
+        text = await run_in_threadpool(llm.transcribe, audio, mime)
+    except GeminiError as exc:
+        logger.warning("AI service error: %s", exc)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return ok(TranscribeResponse(text=text))
 
 
 @speech_router.post("/synthesize", response_model=Envelope[SynthesizeResponse])

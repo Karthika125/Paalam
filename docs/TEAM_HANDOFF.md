@@ -1,7 +1,7 @@
 # Paalam: Team Handoff from Dev 2 (AI Learning)
 
 Audience: Karthika (Dev 1, textbook), Rio (Dev 3, frontend), and any coding agent working in this repo for them.
-Author: Ashwin (Dev 2, AI learning). Last updated: 2026-12-23.
+Author: Ashwin (Dev 2, AI learning). Last updated: 2026-12-24.
 
 Read this before writing code. It says what already exists, what is agreed, what is only proposed, and what you must not touch.
 
@@ -51,7 +51,7 @@ Authoritative definitions are the Pydantic models in `backend/app/learning/schem
 }
 ```
 
-- `textbook_context` is 1 to 12000 characters. It comes from `POST /api/textbook/retrieve`: `data.content` becomes `textbook_context`, `data.topic` becomes `topic`, `data.sources` is passed through unchanged.
+- `textbook_context` may be empty: when retrieve finds nothing, pass its empty `content` through and you get `grounded: false` back with no AI call. Long context is accepted and trimmed on the server. It comes from `POST /api/textbook/retrieve`: `data.content` becomes `textbook_context`, `data.topic` becomes `topic`, `data.sources` is passed through unchanged.
 - `learning_level`: `beginner`, `intermediate`, `advanced` (default `beginner`).
 - `language_balance`: `malayalam_heavy`, `balanced`, `english_heavy` (default `balanced`). Added beyond the team document so the adaptive rules have something to change.
 - Quiz and offline-pack requests also take `num_questions` (1 to 10, default 5) and `short_answer_count` (default 1, not above `num_questions`).
@@ -67,19 +67,19 @@ Authoritative definitions are the Pydantic models in `backend/app/learning/schem
 | `POST /api/learning/quiz/evaluate` | `topic, score_percent, correct_count, total, results[], adaptation` |
 | `POST /api/learning/adapt` (`{score_percent}`) | `score_percent, language_balance, learning_level, extra_examples, rule` (no AI call) |
 | `POST /api/learning/offline-pack` | `pack_version, generated_at, topic, language_balance, learning_level, explanation, examples, quiz, sources` |
-| `POST /api/speech/transcribe` (multipart `file`, audio) | `text, language` |
+| `POST /api/speech/transcribe` (raw audio as the body, `Content-Type: audio/wav`) | `text, language` |
 | `POST /api/speech/synthesize` (`{text, voice?}`) | `audio_base64, mime_type ("audio/wav"), sample_rate` |
 
 Errors: 422 invalid request, 503 server has no `GEMINI_API_KEY`, 502 the AI call failed or returned unusable output.
 
 ### Things the frontend must handle
 
-- `grounded: false` means the textbook context did not support the topic. `sources` is then empty. Show a "not covered in the textbook text we found" message, never a citation.
+- `grounded: false` means the textbook context did not support the topic. `sources` is then empty, and an ungrounded quiz or examples response has no questions or examples. Show a "not covered in the textbook text we found" message, never a citation.
 - `concept_visual` is a structured concept map: `{type: "concept_map", title, nodes[{id, label_en, label_ml}], edges[{source, target, label}]}`. The frontend draws it. There are no generated images.
 - Quiz questions: `type` is `mcq` (`options[]`, `correct_index`) or `short` (`model_answer`). Each has `question` (English), `question_ml`, and `explanation_ml`. The answer key is in the payload, so offline quizzes work.
-- To evaluate, send the same `questions` back plus `answers[{question_id, selected_index | answer_text}]`. The server keeps no state. The response `adaptation` says which `language_balance` and `learning_level` to use for the next `explain` call.
+- To evaluate, send the same `questions` back plus `answers[{question_id, selected_index | answer_text}]`. The server keeps no state. Question ids must be unique (do not merge two quizzes, both start at `q1`), and each question is answered at most once. The response `adaptation` says which `language_balance` and `learning_level` to use for the next `explain` call.
 - The offline pack contains no audio. While online, call `/api/speech/synthesize` and cache the base64 WAV next to the pack in IndexedDB.
-- Voice input: record in the browser (webm or similar) and POST it as `file`. Max 10 MB. It is processed in memory and never stored.
+- Voice input (changed on 2026-12-24): POST the recording as the raw request body, not multipart, with `Content-Type: audio/wav` (mp3, aac, ogg, flac and aiff are also accepted). Browser MediaRecorder output (`audio/webm` in Chrome, `audio/mp4` in Safari) is not a documented Gemini audio type and gets 415, so encode the recording to WAV in the browser first (Web Audio API; 16 kHz mono keeps 30 seconds under 1 MB). Max 10 MB. The server reads it into memory only and never stores it.
 
 ## 3. Open questions (need an answer from the person named)
 

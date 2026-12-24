@@ -1,5 +1,6 @@
 """Fake model used by the learning tests so nothing touches the network."""
 
+import asyncio
 from typing import Callable, Optional
 
 from app.learning.gemini import GeminiError
@@ -55,7 +56,10 @@ class FakeLLM:
             raise self.error
         self.prompts.append(prompt)
         queue = self.responses[model.__name__]
-        parsed = model.model_validate(queue.pop(0) if len(queue) > 1 else queue[0])
+        item = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(item, Exception):
+            raise item
+        parsed = model.model_validate(item)
         if check is not None:
             check(parsed)
         return parsed
@@ -64,6 +68,11 @@ class FakeLLM:
         if self.error:
             raise self.error
         self.transcribed.append((len(audio), mime_type))
+        try:
+            asyncio.get_running_loop()
+            self.ran_on_event_loop = True  # a blocking call here would stall the whole server
+        except RuntimeError:
+            self.ran_on_event_loop = False
         return "കോശസ്തരം എന്നാൽ എന്ത്?"
 
     def synthesize(self, text: str, voice=None) -> bytes:
