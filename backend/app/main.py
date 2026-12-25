@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.learning.router import router as learning_router, speech_router
 from app.schemas import Envelope, fail, ok
 from app.textbook.config import get_config
 from app.textbook.router import router as textbook_router
@@ -63,14 +64,12 @@ def create_app() -> FastAPI:
     # Developer 1: Textbook Processing & Retrieval
     app.include_router(textbook_router)
 
+    # Developer 2: AI Learning Engine and speech
+    app.include_router(learning_router)
+    app.include_router(speech_router)
+
     # -------------------------------------------------------------------------
-    # Integration point for Developer 2 (Ashwin) — AI Learning Engine:
-    # Once `feature/ai-learning-engine` is merged onto this branch, mount it:
-    #
-    # from app.learning.router import router as learning_router
-    # app.include_router(learning_router)
-    #
-    # Note on contract mapping:
+    # Note on contract mapping between the two modules:
     #   POST /api/textbook/retrieve returns `data.content`.
     #   POST /api/learning/explain expects `textbook_context`.
     #   The integration layer must map `retrieve_data.content -> textbook_context`
