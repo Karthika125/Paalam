@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from . import prompts
 from .adaptive import adapt
 from .gemini import LLM
+from .script_check import repair_and_check
 from .schemas import (
     AdaptResponse,
     ConceptVisual,
@@ -76,9 +77,59 @@ class _GradeDraft(BaseModel):
 _VERDICT_SCORE = {"correct": 1.0, "partial": 0.5, "incorrect": 0.0}
 
 
-def _require_malayalam(draft: _ExplainDraft) -> None:
-    if draft.context_sufficient and not _MALAYALAM.search(draft.explanation_ml):
-        raise ValueError("explanation_ml must contain Malayalam script")
+def _require_mostly_malayalam(req: LearningRequest, items: list[str], label: str) -> None:
+    """In live tests summaries and examples drifted into English even in balanced mode.
+    Outside english_heavy, at least half of the items must contain Malayalam script."""
+    if req.language_balance == "english_heavy" or not items:
+        return
+    with_malayalam = sum(1 for item in items if _MALAYALAM.search(item))
+    if with_malayalam * 2 < len(items):
+        raise ValueError(
+            f"only {with_malayalam} of {len(items)} {label} contain Malayalam; with language balance "
+            f"'{req.language_balance}' the {label} must be written mainly in Malayalam script"
+        )
+
+
+_TAKEAWAY_LABEL = re.compile(r"^\s*(?:takeaway|key takeaway)\s*[:\-]\s*", re.IGNORECASE)
+
+
+def _without_label(example: WorkedExample) -> WorkedExample:
+    """The model sometimes starts the takeaway with its own "Takeaway:" label, which the
+    frontend already shows, giving "Takeaway: Takeaway: ..." (seen live)."""
+    if example.takeaway:
+        example.takeaway = _TAKEAWAY_LABEL.sub("", example.takeaway).strip() or None
+    return example
+
+
+def _explain_checks(req: LearningRequest) -> Callable[[_ExplainDraft], None]:
+    def check(draft: _ExplainDraft) -> None:
+        repair_and_check(draft)
+        if not draft.context_sufficient:
+            return
+        if not _MALAYALAM.search(draft.explanation_ml):
+            raise ValueError("explanation_ml must contain Malayalam script")
+        _require_mostly_malayalam(req, draft.summary, "summary sentences")
+
+    return check
+
+
+def _summary_checks(req: LearningRequest) -> Callable[[_SummaryDraft], None]:
+    def check(draft: _SummaryDraft) -> None:
+        repair_and_check(draft)
+        if draft.context_sufficient:
+            _require_mostly_malayalam(req, draft.summary + draft.key_points, "summary sentences and key points")
+
+    return check
+
+
+def _examples_language(req: LearningRequest) -> Callable[[_ExamplesDraft], None]:
+    def check(draft: _ExamplesDraft) -> None:
+        repair_and_check(draft)
+        if draft.context_sufficient:
+            steps = [step for example in draft.examples for step in example.steps]
+            _require_mostly_malayalam(req, steps, "steps")
+
+    return check
 
 
 NOT_IN_TEXTBOOK_ML = (
@@ -93,6 +144,7 @@ def _has_context(req: LearningRequest) -> bool:
 
 def _quiz_matches(req: QuizGenerateRequest) -> Callable[[_QuizDraft], None]:
     def check(draft: _QuizDraft) -> None:
+        repair_and_check(draft)
         if not draft.context_sufficient:
             return
         shorts = sum(1 for q in draft.questions if q.type == "short")
@@ -131,7 +183,7 @@ class LearningService:
             system=prompts.SYSTEM,
             prompt=prompts.explain_prompt(req),
             model=_ExplainDraft,
-            check=_require_malayalam,
+            check=_explain_checks(req),
         )
         return ExplainResponse(
             topic=req.topic,
@@ -148,7 +200,8 @@ class LearningService:
             return SummariseResponse(topic=req.topic, grounded=False)
         req = self._trimmed(req)
         draft = self.llm.generate_json(
-            system=prompts.SYSTEM, prompt=prompts.summarise_prompt(req), model=_SummaryDraft
+            system=prompts.SYSTEM, prompt=prompts.summarise_prompt(req), model=_SummaryDraft,
+            check=_summary_checks(req),
         )
         return SummariseResponse(
             topic=req.topic,
@@ -164,14 +217,15 @@ class LearningService:
             return ExamplesResponse(topic=req.topic, grounded=False)
         req = self._trimmed(req)
         draft = self.llm.generate_json(
-            system=prompts.SYSTEM, prompt=prompts.examples_prompt(req), model=_ExamplesDraft
+            system=prompts.SYSTEM, prompt=prompts.examples_prompt(req), model=_ExamplesDraft,
+            check=_examples_language(req),
         )
         if not draft.context_sufficient:
             # Never present examples or a diagram for content the textbook did not support.
             return ExamplesResponse(topic=req.topic, grounded=False)
         return ExamplesResponse(
             topic=req.topic,
-            examples=draft.examples,
+            examples=[_without_label(example) for example in draft.examples],
             concept_visual=draft.concept_visual,
             sources=req.sources,
             grounded=True,
@@ -223,7 +277,10 @@ class LearningService:
 
         if to_grade:
             draft = self.llm.generate_json(
-                system=prompts.SYSTEM, prompt=prompts.grade_prompt(req.topic, to_grade), model=_GradeDraft
+                system=prompts.SYSTEM,
+                prompt=prompts.grade_prompt(req.topic, to_grade),
+                model=_GradeDraft,
+                check=repair_and_check,
             )
             grades = {g.question_id: g for g in draft.grades}
             by_id = {q.id: q for q in req.questions}

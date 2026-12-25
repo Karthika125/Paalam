@@ -36,13 +36,16 @@ Errors: 422 bad request, 503 no `GEMINI_API_KEY` on the server, 502 the AI call 
 - A quiz must have exactly the requested number of questions and short answers, or it is regenerated once and then fails with 502.
 - Question ids sent to `/quiz/evaluate` must be unique, and each question answered at most once.
 - An explanation with no Malayalam script is rejected and regenerated.
+- Malayalam script is checked in every AI answer (`script_check.py`): underscores between syllables are removed, and Latin letters inside a Malayalam word (for example "കോEll") cause one regeneration. Both glitches were seen live with `gemini-3.5-flash-lite`; a script rule in every prompt now prevents them in most runs.
+- Outside `english_heavy` mode, summaries, key points and worked-example steps must be mainly Malayalam, or the answer is regenerated once. A duplicated "Takeaway:" label from the model is removed.
+- Rate limits (429) wait longer before retrying (Gemini's `Retry-After`, capped at 10 s) and end with a clear "busy, try again" message.
 - Quiz answers: the client sends the questions back to `/quiz/evaluate`, so the server keeps no state. MCQs are scored without AI.
 - Voice recordings are read from the request stream into memory, never written to disk, and the size limit is enforced while reading. The Gemini call runs in a worker thread so it never blocks the server.
 - Browser recorders produce webm (Chrome) or mp4 (Safari), which are not documented Gemini audio types, so they get 415. The frontend should encode the recording as WAV (16 kHz mono keeps 30 seconds under 1 MB).
 
 ## Environment (backend/.env, never committed)
 
-`GEMINI_API_KEY` (required for AI routes), `GEMINI_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_STT_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_BUDGET` (default `off` = not sent; a number only for models that accept it), `LEARNING_MAX_CONTEXT_CHARS`, `SPEECH_MAX_AUDIO_MB`.
+`GEMINI_API_KEY` (required for AI routes), `GEMINI_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_STT_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_BUDGET` (default `off` = not sent; a number only for models that accept it), `GEMINI_THINKING_LEVEL` (Gemini 3 models: `minimal`, `low`, `medium`, `high`; default `off`; used instead of the budget when set), `LEARNING_MAX_CONTEXT_CHARS`, `SPEECH_MAX_AUDIO_MB`.
 
 Defaults checked against a live key on 2026-12-25:
 - Text and speech-to-text: `gemini-3.5-flash-lite` (2 to 7 s per call). `gemini-2.5-flash` is retired for new keys (404). `gemini-3.8-flash` works but took 30 to 45 s per call. `gemini-3.5-flash-lite` rejects `thinkingBudget: 0`, which is why nothing is sent by default.

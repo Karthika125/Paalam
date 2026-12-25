@@ -31,6 +31,27 @@ BALANCE = {
     ),
 }
 
+# Live tests showed examples drifting into English unless the mix is spelled out per field.
+EXAMPLE_LANGUAGE = {
+    "malayalam_heavy": (
+        "Write the title, every step and the takeaway in simple Malayalam script. Use English only for the "
+        "scientific terms themselves."
+    ),
+    "balanced": (
+        "Write every step and the takeaway mainly in Malayalam script, keeping the scientific terms in English. "
+        "The title may name the English term, followed by its Malayalam meaning."
+    ),
+    "english_heavy": (
+        "Write the steps in simple English, adding a short Malayalam gloss in brackets for hard words."
+    ),
+}
+
+SCRIPT_RULE = (
+    "Script rule: write each Malayalam word completely in Malayalam script. Never put Latin letters inside a "
+    "Malayalam word and never insert underscores between syllables. Put an English term next to Malayalam "
+    "with a space, hyphen or brackets, for example: Cell Membrane (കോശസ്തരം), membrane-ൽ."
+)
+
 LEVEL = {
     "beginner": "Student level: beginner. Assume no prior knowledge.",
     "intermediate": "Student level: intermediate. The student knows the basics.",
@@ -42,6 +63,7 @@ def _context_block(req: LearningRequest) -> str:
     return (
         f"Topic: {req.topic}\n"
         f"{BALANCE[req.language_balance]}\n"
+        f"{SCRIPT_RULE}\n"
         f"{LEVEL[req.learning_level]}\n\n"
         f"Textbook context:\n\"\"\"\n{req.textbook_context}\n\"\"\""
     )
@@ -53,7 +75,8 @@ def explain_prompt(req: LearningRequest) -> str:
         "Task: explain this topic to the student. Fill explanation_ml with the explanation (in the requested "
         "language balance, always including Malayalam script). Fill key_terms with the important scientific "
         "terms: english form, malayalam meaning, and a one-line definition. Fill summary with 2 to 4 short "
-        "takeaway sentences."
+        "takeaway sentences written in the same language balance as the explanation (for malayalam_heavy and "
+        "balanced, mainly Malayalam script with English terms kept)."
     )
 
 
@@ -69,7 +92,9 @@ def examples_prompt(req: LearningRequest) -> str:
     return (
         f"{_context_block(req)}\n\n"
         "Task: give 1 or 2 simple worked examples with numbered steps, each connecting the concept to a familiar "
-        "situation from a Kerala student's life, in the requested language balance. Also return concept_visual: a "
+        "situation from a Kerala student's life (for example the kitchen, a tea strainer, the market, the rains, "
+        "a bus). The comparison must match the science exactly; do not use a comparison that is only loosely "
+        f"related. {EXAMPLE_LANGUAGE[req.language_balance]} Also return concept_visual: a "
         "concept map of 4 to 8 nodes (short English label_en, Malayalam label_ml) and edges between node ids with "
         "a short relationship label. Every edge must use existing node ids. Use only ideas from the context."
     )
@@ -99,6 +124,7 @@ def grade_prompt(topic: str, items: list[dict]) -> str:
         "Grade these short answers from a Malayalam-medium student. The student may write in English, Malayalam "
         "or a mix. Judge the scientific meaning against the model answer, not the spelling or the language.\n"
         "For each, verdict is \"correct\", \"partial\" or \"incorrect\". feedback_ml is one or two encouraging "
-        "sentences in Malayalam (keeping English terms) that say what was right and, if needed, what to fix.\n\n"
+        "sentences in Malayalam (keeping English terms) that say what was right and, if needed, what to fix.\n"
+        f"{SCRIPT_RULE}\n\n"
         + "\n".join(lines)
     )
