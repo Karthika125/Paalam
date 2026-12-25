@@ -29,7 +29,7 @@ backend/app/main.py    (one change outside my folder, see below)
 
 The one edit in a file I do not own: in `backend/app/main.py` I mounted the two routers at the integration point Karthika left for me (an import line and `include_router` for `learning_router` and `speech_router`). I changed nothing else there. The earlier stub endpoint, `dev.py` and the fixtures file were removed because the real service replaces them.
 
-Test status: `pytest` in `backend/` runs the whole backend, textbook and learning, and passes offline. No real Gemini call has been made yet, because no key was available. Model ids and the speech calls are therefore **not validated against live Gemini**.
+Test status: `pytest` in `backend/` runs the whole backend, textbook and learning, and passes offline. On 2026-12-25 every learning and speech endpoint was also run against live Gemini with `backend/scripts/smoke_live.py`, including a rendered page image through OCR, retrieve and explain; all calls succeeded in 2 to 7 seconds each (offline pack about 5 s). The default models had to change: `gemini-2.5-flash` is retired for new keys, so text now uses `gemini-3.5-flash-lite` and speech output uses `gemini-3.8-flash-lite-tts`. If your `backend/.env` was copied from an older `.env.example`, update `GEMINI_MODEL`, `GEMINI_TTS_MODEL` and set `GEMINI_THINKING_BUDGET=off`.
 
 ## 2. The shared contract
 
@@ -75,6 +75,8 @@ Errors: 422 invalid request, 503 server has no `GEMINI_API_KEY`, 502 the AI call
 ### Things the frontend must handle
 
 - `grounded: false` means the textbook context did not support the topic. `sources` is then empty, and an ungrounded quiz or examples response has no questions or examples. Show a "not covered in the textbook text we found" message, never a citation.
+- Citations: `sources` can list the same `page` and `paragraph_id` more than once, because each entry is one matched chunk and a long paragraph is split into several chunks with different `text`. Group by `(page, paragraph_id)` when showing citation badges.
+- Textbook upload (changed in PR #2): `POST /api/textbook/upload` returns 409 when a page number overlaps pages already uploaded (a PDF reserves one number per page, shown as `page_count` in `GET /api/textbook/{chapter_id}`), and 400 for a PDF whose pages cannot be read. `POST /api/textbook/process` returns 409 if the same chapter is already being processed. A page uploaded during processing is kept, and the chapter's status goes back to `uploaded`, so process it again.
 - `concept_visual` is a structured concept map: `{type: "concept_map", title, nodes[{id, label_en, label_ml}], edges[{source, target, label}]}`. The frontend draws it. There are no generated images.
 - Quiz questions: `type` is `mcq` (`options[]`, `correct_index`) or `short` (`model_answer`). Each has `question` (English), `question_ml`, and `explanation_ml`. The answer key is in the payload, so offline quizzes work.
 - To evaluate, send the same `questions` back plus `answers[{question_id, selected_index | answer_text}]`. The server keeps no state. Question ids must be unique (do not merge two quizzes, both start at `q1`), and each question is answered at most once. The response `adaptation` says which `language_balance` and `learning_level` to use for the next `explain` call.
@@ -134,7 +136,7 @@ pytest                            # whole backend, expect all passing, no key ne
 uvicorn app.main:app --reload     # Swagger at http://localhost:8000/docs
 ```
 
-To try the AI routes for real, copy `.env.example` to `.env` and set `GEMINI_API_KEY`. If a call returns 502 with a 404 inside the logs, the model id is wrong; set `GEMINI_MODEL` (and `GEMINI_TTS_MODEL` for speech) to an id your key can use.
+To try the AI routes for real, copy `.env.example` to `.env` and set `GEMINI_API_KEY`. Then `python scripts/smoke_live.py` (from `backend/`) runs every endpoint once against live Gemini (about 20 billed calls). If a call returns 502 with a 404 in the logs, the model id is not available to your key; set `GEMINI_MODEL` (and `GEMINI_TTS_MODEL` for speech) to one it can use.
 
 ## 7. Proposals that are NOT decided yet
 
@@ -143,7 +145,7 @@ These are my suggestions from research. Nothing here is agreed until all three o
 - Speech: Gemini is used for both speech-to-text and text-to-speech, because it is a single key and Malayalam is listed as supported. The code sits behind the `LLM` interface in `gemini.py`, so AI4Bharat models could be swapped in. AI4Bharat is not a requirement for our problem statement.
 - Hosting, all free: frontend on Vercel or Cloudflare Pages; backend as one Docker app on a Hugging Face Space; a laptop running the backend behind a Cloudflare Tunnel as the demo backup. Free tiers with 512 MB RAM (for example Render) may be too small for OCR plus FAISS. Free-tier limits change, so check each provider's current page first.
 - Deploy a hello-world backend early so hosting surprises appear before Dec 30. HTTPS is required for the PWA and the microphone.
-- Malayalam output quality from Gemini has not been measured. Someone who reads Malayalam should review samples before the demo.
+- Malayalam output has been produced live (explanations keep English terms with Malayalam glosses, for example "Cell Membrane (കോശസ്തരം)"), but its fluency and scientific accuracy have not been reviewed by a Malayalam reader yet. Someone who reads Malayalam should review samples before the demo.
 
 ## 8. Timeline reminder
 

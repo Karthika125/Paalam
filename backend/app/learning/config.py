@@ -11,6 +11,9 @@ from app.textbook.config import BACKEND_ROOT
 load_dotenv(BACKEND_ROOT / ".env")
 
 
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+
+
 def _env(name: str, default: str) -> str:
     return os.getenv(name, default).strip() or default
 
@@ -19,15 +22,16 @@ def _env(name: str, default: str) -> str:
 class LearningConfig:
     """Gemini settings. Model ids are configurable because available ids change.
 
-    GEMINI_MODEL, GEMINI_TTS_MODEL and GEMINI_STT_MODEL defaults are NOT yet
-    validated against a live key. Set them in backend/.env if a call returns 404."""
+    Defaults checked against a live key on 2026-12-25: gemini-2.5-flash is no longer
+    available to new keys (404), Google suggests gemini-3.5-flash-lite, which answers in
+    about 2 s. gemini-3.8-flash works but took 30 to 45 s per call, too slow for students."""
 
     api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip())
-    model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-2.5-flash"))
-    tts_model: str = field(default_factory=lambda: _env("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts"))
-    stt_model: str = field(
-        default_factory=lambda: _env("GEMINI_STT_MODEL", _env("GEMINI_MODEL", "gemini-2.5-flash"))
-    )
+    model: str = field(default_factory=lambda: _env("GEMINI_MODEL", DEFAULT_MODEL))
+    # gemini-2.5-flash-preview-tts returned no audio for longer mixed Malayalam/English text
+    # (finish reason OTHER); gemini-3.8-flash-lite-tts handled it in about 4 s.
+    tts_model: str = field(default_factory=lambda: _env("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"))
+    stt_model: str = field(default_factory=lambda: _env("GEMINI_STT_MODEL", _env("GEMINI_MODEL", DEFAULT_MODEL)))
     tts_voice: str = field(default_factory=lambda: _env("GEMINI_TTS_VOICE", "Kore"))
     base_url: str = field(
         default_factory=lambda: _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")
@@ -36,16 +40,16 @@ class LearningConfig:
     # Malayalam script is token-heavy; a low cap truncates JSON and breaks parsing.
     max_output_tokens: int = field(default_factory=lambda: int(_env("GEMINI_MAX_OUTPUT_TOKENS", "8192")))
     max_audio_mb: int = field(default_factory=lambda: int(_env("SPEECH_MAX_AUDIO_MB", "10")))
-    # On 2.5 models thinking tokens count against maxOutputTokens, which can cut
-    # replies off. 0 turns thinking off. Set to "off" to omit the setting (for
-    # models that do not accept thinkingBudget).
+    # Not sent by default: gemini-3.5-flash-lite does not think unless asked and rejects
+    # thinkingBudget: 0 with a 400. Set a number only for a model that accepts it (on 2.5
+    # models thinking tokens count against maxOutputTokens and can cut replies off).
     thinking_budget: Optional[int] = field(default_factory=lambda: _thinking_budget())
     # Prompts are capped at this many characters of textbook context.
     max_context_chars: int = field(default_factory=lambda: int(_env("LEARNING_MAX_CONTEXT_CHARS", "16000")))
 
 
 def _thinking_budget() -> Optional[int]:
-    raw = os.getenv("GEMINI_THINKING_BUDGET", "0").strip().lower()
+    raw = os.getenv("GEMINI_THINKING_BUDGET", "off").strip().lower()
     if raw in {"", "off", "none"}:
         return None
     return int(raw)
