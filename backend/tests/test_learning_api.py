@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app.learning.router import get_llm
 from app.main import app
-from tests.learning_fakes import EXPLAIN_JSON, QUESTIONS_JSON, REQUEST, FakeLLM, failing
+from tests.learning_fakes import EXPLAIN_JSON, FAKE_WAV, QUESTIONS_JSON, REQUEST, FakeLLM, failing
 
 client = TestClient(app)
 
@@ -362,6 +362,7 @@ def test_transcribe_ai_failure_is_502():
 def test_synthesize_returns_base64_audio():
     use(FakeLLM())
     data = client.post("/api/speech/synthesize", json={"text": "കോശസ്തരം"}).json()["data"]
-    assert base64.b64decode(data["audio_base64"]) == b"RIFFfakewav"
+    assert base64.b64decode(data["audio_base64"]) == FAKE_WAV
+    assert data["sample_rate"] == 22050  # read from the WAV, not assumed
     assert data["mime_type"] == "audio/wav"
     assert client.post("/api/speech/synthesize", json={"text": ""}).status_code == 422

@@ -3,7 +3,9 @@
 import asyncio
 from typing import Callable, Optional
 
-from app.learning.gemini import GeminiError
+from app.learning.gemini import GeminiError, pcm_to_wav
+
+FAKE_WAV = pcm_to_wav(b"\x00\x00" * 100, 22050)
 
 REQUEST = {
     "topic": "Cell Membrane",
@@ -78,7 +80,7 @@ class FakeLLM:
     def synthesize(self, text: str, voice=None) -> bytes:
         if self.error:
             raise self.error
-        return b"RIFFfakewav"
+        return FAKE_WAV
 
 
 def failing() -> FakeLLM:

@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from app.learning.config import LearningConfig
-from app.learning.gemini import GeminiClient, GeminiError, GeminiNotConfigured
+from app.learning.gemini import GeminiClient, GeminiError, GeminiNotConfigured, pcm_to_wav
 
 
 class Answer(BaseModel):
@@ -163,18 +163,37 @@ def test_bad_base64_audio_is_a_gemini_error():
         make_client(lambda r: httpx.Response(200, json=reply)).synthesize("hi")
 
 
-def test_thinking_is_off_by_default_for_json_and_transcribe():
+def test_no_thinking_setting_is_sent_by_default(monkeypatch):
+    # gemini-3.5-flash-lite rejects thinkingBudget 0 with a 400, so nothing is sent unless configured.
+    monkeypatch.delenv("GEMINI_THINKING_BUDGET", raising=False)
     bodies = []
 
     def handler(request):
         bodies.append(json.loads(request.content))
         return text_reply('{"value": 1}')
 
-    client = make_client(handler)
+    config = LearningConfig(api_key="k")
+    assert config.thinking_budget is None
+    client = GeminiClient(config, http=httpx.Client(transport=httpx.MockTransport(handler)))
     client.generate_json(system="s", prompt="p", model=Answer)
     client.transcribe(b"a", "audio/wav")
     for body in bodies:
-        assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+        assert "thinkingConfig" not in body["generationConfig"]
+
+
+def test_thinking_budget_is_sent_when_configured(monkeypatch):
+    monkeypatch.setenv("GEMINI_THINKING_BUDGET", "0")
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return text_reply('{"value": 1}')
+
+    config = LearningConfig(api_key="k")
+    GeminiClient(config, http=httpx.Client(transport=httpx.MockTransport(handler))).generate_json(
+        system="s", prompt="p", model=Answer
+    )
+    assert seen["body"]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
 
 
 def test_thinking_setting_can_be_omitted(monkeypatch):
@@ -197,8 +216,32 @@ def test_blank_model_env_falls_back_for_speech_to_text(monkeypatch):
     monkeypatch.setenv("GEMINI_MODEL", "")
     monkeypatch.delenv("GEMINI_STT_MODEL", raising=False)
     config = LearningConfig(api_key="k")
-    assert config.model == "gemini-2.5-flash"
-    assert config.stt_model == "gemini-2.5-flash"
+    assert config.model == "gemini-3.5-flash-lite"
+    assert config.stt_model == "gemini-3.5-flash-lite"
+
+
+def test_tts_model_that_returns_wav_is_not_wrapped_twice():
+    wav = pcm_to_wav(b"\x00\x01" * 50, 22050)
+    reply = {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(wav).decode()}}]}}]}
+    out = make_client(lambda r: httpx.Response(200, json=reply)).synthesize("hi")
+    assert out == wav
+    with wave.open(io.BytesIO(out)) as f:
+        assert f.getframerate() == 22050
+
+
+def test_pcm_sample_rate_is_taken_from_the_mime_type():
+    pcm = b"\x00\x01" * 50
+    reply = {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "audio/l16; rate=16000; channels=1", "data": base64.b64encode(pcm).decode()}}]}}]}
+    out = make_client(lambda r: httpx.Response(200, json=reply)).synthesize("hi")
+    with wave.open(io.BytesIO(out)) as f:
+        assert f.getframerate() == 16000
+        assert f.readframes(50) == pcm
+
+
+def test_audio_labelled_wav_that_is_not_wav_is_an_error():
+    reply = {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(b"junk").decode()}}]}}]}
+    with pytest.raises(GeminiError, match="not a WAV"):
+        make_client(lambda r: httpx.Response(200, json=reply)).synthesize("hi")
 
 
 def test_synthesize_without_audio_raises():

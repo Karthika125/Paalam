@@ -42,7 +42,13 @@ Errors: 422 bad request, 503 no `GEMINI_API_KEY` on the server, 502 the AI call 
 
 ## Environment (backend/.env, never committed)
 
-`GEMINI_API_KEY` (required for AI routes), `GEMINI_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_STT_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_BUDGET` (default 0 = thinking off; `off` omits the setting for models that reject it), `LEARNING_MAX_CONTEXT_CHARS`, `SPEECH_MAX_AUDIO_MB`. Model id defaults have not been checked against a live key yet.
+`GEMINI_API_KEY` (required for AI routes), `GEMINI_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_STT_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_BUDGET` (default `off` = not sent; a number only for models that accept it), `LEARNING_MAX_CONTEXT_CHARS`, `SPEECH_MAX_AUDIO_MB`.
+
+Defaults checked against a live key on 2026-12-25:
+- Text and speech-to-text: `gemini-3.5-flash-lite` (2 to 7 s per call). `gemini-2.5-flash` is retired for new keys (404). `gemini-3.8-flash` works but took 30 to 45 s per call. `gemini-3.5-flash-lite` rejects `thinkingBudget: 0`, which is why nothing is sent by default.
+- Text-to-speech: `gemini-3.8-flash-lite-tts` (about 5 s). It returns a WAV file; other TTS models return raw PCM, and both are handled. `gemini-2.5-flash-preview-tts` returned no audio for longer mixed Malayalam and English text.
+
+Live check: `python scripts/smoke_live.py` calls every endpoint for real (about 20 billed calls), including a page image through OCR, retrieve and explain.
 
 ## Run and test
 

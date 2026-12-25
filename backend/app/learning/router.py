@@ -5,7 +5,9 @@ Gemini failures become 502, a missing key becomes 503.
 """
 
 import base64
+import io
 import logging
+import wave
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -152,6 +154,11 @@ async def transcribe(request: Request, llm: LLM = Depends(get_llm)):
 def synthesize(req: SynthesizeRequest, llm: LLM = Depends(get_llm)):
     def build() -> SynthesizeResponse:
         wav = llm.synthesize(req.text, req.voice)
-        return SynthesizeResponse(audio_base64=base64.b64encode(wav).decode("ascii"))
+        try:
+            with wave.open(io.BytesIO(wav)) as reader:
+                sample_rate = reader.getframerate()
+        except (wave.Error, EOFError) as exc:
+            raise GeminiError("The AI service returned audio that is not a valid WAV file.") from exc
+        return SynthesizeResponse(audio_base64=base64.b64encode(wav).decode("ascii"), sample_rate=sample_rate)
 
     return _run(build)

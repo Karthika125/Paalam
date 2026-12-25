@@ -85,6 +85,23 @@ def pcm_to_wav(pcm: bytes, sample_rate: int = 24000) -> bytes:
     return buffer.getvalue()
 
 
+def audio_to_wav(audio: bytes, mime_type: str) -> bytes:
+    """Return a WAV file whatever the TTS model sent.
+
+    Models differ (checked live 2026-12-25): gemini-3.8-flash-lite-tts returns a complete
+    WAV ("audio/wav"), others return raw 16-bit PCM ("audio/L16;codec=pcm;rate=24000").
+    Wrapping a WAV again would add a second header and play as noise."""
+    mime = mime_type.lower()
+    if audio[:4] == b"RIFF" and audio[8:12] == b"WAVE":
+        return audio
+    if "wav" in mime:
+        raise GeminiError("The AI service returned audio labelled WAV that is not a WAV file.")
+    if "l16" in mime or "pcm" in mime or not mime:
+        match = re.search(r"rate=(\d+)", mime)
+        return pcm_to_wav(audio, int(match.group(1)) if match else 24000)
+    raise GeminiError(f"The AI service returned an unsupported audio format ({mime_type}).")
+
+
 class GeminiClient:
     def __init__(
         self,
@@ -234,8 +251,8 @@ class GeminiClient:
             inline = part.get("inlineData")
             if inline and inline.get("data"):
                 try:
-                    pcm = base64.b64decode(inline["data"], validate=True)
+                    audio = base64.b64decode(inline["data"], validate=True)
                 except (binascii.Error, ValueError) as exc:
                     raise GeminiError("The AI service returned unreadable audio.") from exc
-                return pcm_to_wav(pcm)
+                return audio_to_wav(audio, inline.get("mimeType", ""))
         raise GeminiError("The AI service returned no audio.")
