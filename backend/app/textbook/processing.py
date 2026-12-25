@@ -47,6 +47,16 @@ def _norm_alpha(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def _looks_like_heading_line(line: str) -> bool:
+    """Short, no sentence punctuation at the end, and every significant word capitalised
+    (Title Case or ALL CAPS). Used so the split-number repair never touches body text such
+    as "2. 5 Cells were counted in each sample."."""
+    if len(line) > 90 or line.rstrip().endswith((".", ",", ";", ":", "?", "!")):
+        return False
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]*", line) if w.lower() not in _MINOR_WORDS]
+    return bool(words) and all(w[0].isupper() for w in words)
+
+
 def clean_ocr_text(raw_text: str) -> str:
     """Remove obvious OCR noise and normalize whitespace while preserving textbook meaning."""
     if not raw_text:
@@ -66,7 +76,8 @@ def clean_ocr_text(raw_text: str) -> str:
         if _NOISE_LINE_RE.match(normalized):
             continue
         # Narrow, deterministic spacing repairs that do not touch scientific terms
-        normalized = _SPLIT_SECTION_NUM_RE.sub(r"\1", normalized)
+        if _looks_like_heading_line(normalized):
+            normalized = _SPLIT_SECTION_NUM_RE.sub(r"\1", normalized)
         normalized = _GLUED_SECTION_NUM_RE.sub(r"\1 ", normalized)
         normalized = _GLUED_SENTENCE_PERIOD_RE.sub(r"\1. \2", normalized)
         normalized = _GLUED_FIGURE_NUM_RE.sub(r"\1 \2", normalized)

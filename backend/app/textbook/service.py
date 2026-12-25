@@ -137,34 +137,47 @@ def _validate_upload_bytes(filename: str, data: bytes, max_bytes: int) -> str:
     return "pdf"
 
 
-def _count_pdf_pages(data: bytes) -> int:
-    """Pages in a PDF, so upload can reserve a page range for it. Falls back to 1 when the
-    PDF cannot be parsed here; processing then reports the extraction problem."""
+def _count_pdf_pages(data: bytes, filename: str) -> int:
+    """Pages in a PDF, so upload can reserve its page range. A PDF whose pages cannot be
+    counted is rejected, because guessing would make later page numbers collide."""
     try:
         from pypdf import PdfReader
 
-        return max(len(PdfReader(BytesIO(data)).pages), 1)
-    except Exception:  # noqa: BLE001 - any parse failure just means "unknown"
-        return 1
+        count = len(PdfReader(BytesIO(data)).pages)
+    except Exception as exc:  # noqa: BLE001 - any parse failure means the PDF is unusable
+        raise TextbookServiceError(400, f"Could not read the pages of PDF '{filename}'.") from exc
+    if count < 1:
+        raise TextbookServiceError(400, f"PDF '{filename}' has no pages.")
+    return count
 
 
 def _last_page(entry: UploadedPageRecord) -> int:
     return entry.page + max(entry.page_count, 1) - 1
 
 
-# Uploads and processing of the same chapter are serialised, so a page uploaded while the
-# chapter is being processed is not lost when processing saves its result. This protects a
+# Reads and writes of a chapter record are serialised, and processing merges in pages that
+# were uploaded while it ran, so none are lost. These are in-process locks: they protect a
 # single server process (one uvicorn worker), which is how the prototype is run.
 _CHAPTER_LOCKS: dict[str, threading.Lock] = {}
 _CHAPTER_LOCKS_GUARD = threading.Lock()
 
 
+_PROCESSING_LOCKS: dict[str, threading.Lock] = {}
+
+
 @contextmanager
 def _chapter_lock(chapter_id: str):
+    """Short lock around reading and writing one chapter's record."""
     with _CHAPTER_LOCKS_GUARD:
         lock = _CHAPTER_LOCKS.setdefault(chapter_id, threading.Lock())
     with lock:
         yield
+
+
+def _processing_lock(chapter_id: str) -> threading.Lock:
+    """Lock that allows only one processing run per chapter at a time."""
+    with _CHAPTER_LOCKS_GUARD:
+        return _PROCESSING_LOCKS.setdefault(chapter_id, threading.Lock())
 
 
 class TextbookService:
@@ -239,7 +252,7 @@ class TextbookService:
             resolved_id = generate_chapter_id(clean_title or safe_filename)
             is_new_id = True
 
-        page_count = _count_pdf_pages(data) if file_kind == "pdf" else 1
+        page_count = _count_pdf_pages(data, safe_filename) if file_kind == "pdf" else 1
 
         with _chapter_lock(resolved_id):
             return self._store_upload(
@@ -254,6 +267,18 @@ class TextbookService:
                 page_count=page_count,
                 now=now,
             )
+
+    def _backfill_pdf_page_counts(self, record: ChapterRecord) -> None:
+        """Chapters saved before page_count existed have it defaulted to 1. Count those PDFs
+        from the stored file so page ranges and overlap checks are right for them too."""
+        for entry in record.pages:
+            if entry.file_kind != "pdf" or "page_count" in entry.model_fields_set:
+                continue
+            path = self.config.data_dir / entry.stored_path
+            try:
+                entry.page_count = _count_pdf_pages(path.read_bytes(), entry.filename)
+            except (OSError, TextbookServiceError):
+                continue  # unreadable legacy file: keep 1; processing reports the problem
 
     def _store_upload(
         self,
@@ -281,6 +306,8 @@ class TextbookService:
 
         if clean_title and not record.title:
             record.title = clean_title
+
+        self._backfill_pdf_page_counts(record)
 
         if page is not None:
             page_num = page
@@ -361,14 +388,45 @@ class TextbookService:
             safe_id = validate_chapter_id(chapter_id)
         except ValueError as exc:
             raise TextbookServiceError(400, str(exc)) from exc
-        # Held for the whole run so an upload cannot land between load and save and be lost.
-        with _chapter_lock(safe_id):
+        # Only one processing run per chapter at a time. Uploads are NOT blocked while OCR and
+        # embedding run; pages uploaded meanwhile are merged in when the result is saved.
+        processing = _processing_lock(safe_id)
+        if not processing.acquire(blocking=False):
+            raise TextbookServiceError(409, f"Chapter '{safe_id}' is already being processed. Try again shortly.")
+        try:
             return self._process_locked(safe_id)
+        finally:
+            processing.release()
+
+    def _save_processed(self, record: ChapterRecord, snapshot: set[tuple[int, str, int]]) -> str:
+        """Save a processing result without losing pages uploaded while it ran.
+
+        Returns the saved status: "uploaded" when new pages arrived, meaning the chapter
+        must be processed again to include them."""
+        with _chapter_lock(record.chapter_id):
+            current = self.store.load_chapter(record.chapter_id)
+            new_pages = [] if current is None else [
+                p for p in current.pages if (p.page, p.stored_path, p.size_bytes) not in snapshot
+            ]
+            if new_pages:
+                replaced = {p.page for p in new_pages}
+                record.pages = [p for p in record.pages if p.page not in replaced] + new_pages
+                record.pages.sort(key=lambda p: p.page)
+                record.status = "uploaded"
+                record.warnings.append(
+                    f"{len(new_pages)} page(s) were uploaded during processing. "
+                    "Process the chapter again to include them."
+                )
+            if current is not None and current.title and not record.title:
+                record.title = current.title
+            self.store.save_chapter(record)
+            return record.status
 
     def _process_locked(self, chapter_id: str) -> ProcessResponseData:
         record = self._require_chapter(chapter_id)
         if not record.pages:
             raise TextbookServiceError(400, f"Chapter '{record.chapter_id}' has no uploaded pages.")
+        snapshot = {(p.page, p.stored_path, p.size_bytes) for p in record.pages}
 
         ocr_service: Optional[OCRService] = None
         used_backends: set[str] = set()
@@ -440,6 +498,8 @@ class TextbookService:
                     all_chunks.extend(chunks)
                     page_para_count += len(paras)
 
+                # Record the real page count so later uploads number around the whole PDF.
+                page_entry.page_count = max(len(pdf_pages), 1)
                 page_entry.raw_text = "\n\n".join(page_raw_parts)
                 page_entry.cleaned_text = "\n\n".join(page_cleaned_parts)
                 page_entry.paragraph_count = page_para_count
@@ -534,10 +594,10 @@ class TextbookService:
             self._clear_index(index_dir)
             record.status = "empty" if pages_failed == 0 or pages_empty > 0 else "failed"
             record.embedding_backend = None
-            self.store.save_chapter(record)
+            saved_status = self._save_processed(record, snapshot)
             return ProcessResponseData(
                 chapter_id=record.chapter_id,
-                status=record.status,
+                status=saved_status,
                 pages_processed=pages_processed,
                 pages_empty=pages_empty,
                 pages_failed=pages_failed,
@@ -569,10 +629,10 @@ class TextbookService:
             record.warnings = warnings
             record.status = "empty"
             record.embedding_backend = None
-            self.store.save_chapter(record)
+            saved_status = self._save_processed(record, snapshot)
             return ProcessResponseData(
                 chapter_id=record.chapter_id,
-                status="empty",
+                status=saved_status,
                 pages_processed=pages_processed,
                 pages_empty=pages_empty,
                 pages_failed=pages_failed,
@@ -589,11 +649,11 @@ class TextbookService:
 
         record.status = "processed"
         record.embedding_backend = embedder.backend_name
-        self.store.save_chapter(record)
+        saved_status = self._save_processed(record, snapshot)
 
         return ProcessResponseData(
             chapter_id=record.chapter_id,
-            status="processed",
+            status=saved_status,
             pages_processed=pages_processed,
             pages_empty=pages_empty,
             pages_failed=pages_failed,

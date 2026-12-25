@@ -32,6 +32,8 @@ def test_cleaning_does_not_join_numbers_across_sentences():
     assert "1665. 13 years later" in clean_ocr_text("Hooke observed cells in 1665. 13 years later he wrote.")
     assert "pH 7. 5 ml" in clean_ocr_text("Keep it at pH 7. 5 ml of buffer is added.")
     assert clean_ocr_text("7. 5 ml of buffer is added.") == "7. 5 ml of buffer is added."
+    # Numbered list item followed by a sentence starting with a capital letter.
+    assert clean_ocr_text("2. 5 Cells were counted in each sample.") == "2. 5 Cells were counted in each sample."
 
 
 def test_cleaning_still_repairs_split_heading_numbers():
@@ -142,37 +144,107 @@ class BlockingOCR:
         return OCRResult(text="Cells are the basic unit of life.", backend=self.backend_name)
 
 
-def test_upload_during_processing_is_not_lost(tmp_path):
+def _blocking_service(tmp_path):
     cfg = TextbookConfig(data_dir=tmp_path / "data", embedding_backend="local_tfidf", gemini_api_key="")
     ocr = BlockingOCR()
     service = TextbookService(config=cfg, ocr_service=ocr)
     service.upload_page("p1.png", "image/png", _make_png_bytes(), chapter_id="race-ch")
+    return service, ocr
 
-    errors: list[Exception] = []
 
-    def run(fn):
+def _start_processing(service):
+    outcome: dict = {}
+
+    def run():
         try:
-            fn()
-        except Exception as exc:  # pragma: no cover - surfaced by the assert below
-            errors.append(exc)
+            outcome["result"] = service.process_chapter("race-ch")
+        except Exception as exc:  # pragma: no cover - surfaced by the asserts
+            outcome["error"] = exc
 
-    processing = threading.Thread(target=run, args=(lambda: service.process_chapter("race-ch"),))
-    processing.start()
-    assert ocr.started.wait(timeout=10)
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, outcome
 
-    uploading = threading.Thread(
-        target=run,
-        args=(lambda: service.upload_page("p2.png", "image/png", _make_png_bytes(), chapter_id="race-ch"),),
-    )
-    uploading.start()
-    time.sleep(0.3)  # the upload would finish here if nothing serialised it
-    ocr.release.set()
-    processing.join(timeout=10)
-    uploading.join(timeout=10)
 
-    assert errors == []
+def test_upload_during_processing_is_not_blocked_and_not_lost(tmp_path):
+    service, ocr = _blocking_service(tmp_path)
+    thread, outcome = _start_processing(service)
+    try:
+        assert ocr.started.wait(timeout=10)
+        started = time.monotonic()
+        # Processing is stuck in OCR; the upload must still finish straight away.
+        service.upload_page("p2.png", "image/png", _make_png_bytes(), chapter_id="race-ch")
+        assert time.monotonic() - started < 2
+    finally:
+        ocr.release.set()
+        thread.join(timeout=10)
+
+    assert "error" not in outcome
+    assert outcome["result"].status == "uploaded"  # new page waits for the next run
+    assert any("during processing" in w for w in outcome["result"].warnings)
     record = service.store.load_chapter("race-ch")
     assert sorted(p.page for p in record.pages) == [1, 2]
+    assert record.status == "uploaded"
+
+
+def test_second_process_of_same_chapter_is_409(tmp_path):
+    from app.textbook.service import TextbookServiceError
+
+    service, ocr = _blocking_service(tmp_path)
+    thread, outcome = _start_processing(service)
+    try:
+        assert ocr.started.wait(timeout=10)
+        try:
+            service.process_chapter("race-ch")
+            raise AssertionError("expected 409")
+        except TextbookServiceError as exc:
+            assert exc.status_code == 409
+    finally:
+        ocr.release.set()
+        thread.join(timeout=10)
+    assert outcome["result"].status == "processed"
+
+
+# --- PDF page counts -----------------------------------------------------------------
+
+
+def test_unreadable_pdf_is_rejected(tmp_path):
+    client, _ = _make_client(tmp_path, FakeOCRService())
+    res = client.post(
+        "/api/textbook/upload", files={"file": ("bad.pdf", b"%PDF-1.4 not really", "application/pdf")}
+    )
+    assert res.status_code == 400
+    assert "Could not read" in res.json()["error"]
+
+
+def test_chapters_saved_before_page_count_get_their_pdf_range_counted(tmp_path):
+    import json
+
+    client, cfg = _make_client(tmp_path, FakeOCRService(default_text="text"))
+    client.post(
+        "/api/textbook/upload",
+        data={"chapter_id": "legacy-ch"},
+        files={"file": ("ten.pdf", _pdf_bytes(10), "application/pdf")},
+    )
+    # Simulate a record written before page_count existed.
+    path = cfg.data_dir / "chapters" / "legacy-ch.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for page in data["pages"]:
+        page.pop("page_count")
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    image = client.post(
+        "/api/textbook/upload",
+        data={"chapter_id": "legacy-ch"},
+        files={"file": ("img.png", _make_png_bytes(), "image/png")},
+    )
+    assert image.json()["data"]["page"] == 11
+    clash = client.post(
+        "/api/textbook/upload",
+        data={"chapter_id": "legacy-ch", "page": "5"},
+        files={"file": ("img2.png", _make_png_bytes(), "image/png")},
+    )
+    assert clash.status_code == 409
 
 
 # --- oversized images ----------------------------------------------------------------
