@@ -52,6 +52,18 @@ def _make_png_bytes(width: int = 80, height: int = 40, color: str = "white") -> 
     return buf.getvalue()
 
 
+def _make_pdf_bytes(pages: int) -> bytes:
+    """A real PDF with blank pages (upload counts a PDF's pages to reserve its page range)."""
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=200, height=200)
+    buf = BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
 def _make_client(tmp_path: Path, ocr: FakeOCRService, max_upload_mb: int = 15) -> tuple[TestClient, TextbookConfig]:
     cfg = TextbookConfig(
         data_dir=tmp_path / "data",
@@ -246,7 +258,7 @@ def test_multipage_pdf_and_image_pages_do_not_collide(tmp_path):
     u2 = client.post(
         "/api/textbook/upload",
         data={"chapter_id": "mixed-ch"},
-        files={"file": ("notes.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        files={"file": ("notes.pdf", _make_pdf_bytes(2), "application/pdf")},
     )
     assert u1.json()["data"]["page"] == 1
     assert u2.json()["data"]["page"] == 2

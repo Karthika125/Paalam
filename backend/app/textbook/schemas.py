@@ -43,6 +43,9 @@ class UploadedPageRecord(BaseModel):
     """Metadata for a single uploaded textbook page image or PDF."""
 
     page: int
+    # Number of textbook pages this upload covers (a PDF can cover several). Pages
+    # page .. page + page_count - 1 are reserved for it, so citations never collide.
+    page_count: int = 1
     page_source: PageSource
     filename: str
     stored_path: str
@@ -120,6 +123,7 @@ class RetrieveResponseData(BaseModel):
 
 class PageSummary(BaseModel):
     page: int
+    page_count: int = 1
     page_source: PageSource
     filename: str
     file_kind: Literal["image", "pdf"]

@@ -3,6 +3,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from app.schemas import Envelope, ok
 
@@ -37,7 +38,10 @@ async def upload_textbook_page(
     try:
         max_bytes = service.config.max_upload_bytes
         data = await file.read(max_bytes + 1)
-        result = service.upload_page(
+        # upload_page does file I/O and may wait for a chapter that is being processed,
+        # so it runs in the threadpool instead of blocking the event loop.
+        result = await run_in_threadpool(
+            service.upload_page,
             filename=file.filename or "page",
             content_type=file.content_type or "",
             data=data,
