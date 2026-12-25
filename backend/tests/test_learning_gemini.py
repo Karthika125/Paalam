@@ -89,6 +89,38 @@ def test_retries_transient_status_then_succeeds():
     assert make_client(handler).generate_json(system="s", prompt="p", model=Answer).value == 3
 
 
+def test_rate_limit_waits_longer_and_honours_retry_after():
+    waits = []
+    statuses = iter([httpx.Response(429, headers={"Retry-After": "3"}), httpx.Response(429)])
+
+    def handler(request):
+        return next(statuses, None) or text_reply('{"value": 5}')
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    config = LearningConfig(api_key="k", model="m")
+    client = GeminiClient(config, http=http, sleep=waits.append)
+    assert client.generate_json(system="s", prompt="p", model=Answer).value == 5
+    assert waits == [3.0, 4.0]  # Retry-After, then 2 s x attempt
+
+
+def test_retry_after_is_capped_and_persistent_rate_limit_has_a_clear_message():
+    waits = []
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429, headers={"Retry-After": "120"})))
+    client = GeminiClient(LearningConfig(api_key="k", model="m"), http=http, sleep=waits.append)
+    with pytest.raises(GeminiError, match="busy"):
+        client.generate_json(system="s", prompt="p", model=Answer)
+    assert waits == [10.0, 10.0]
+
+
+def test_server_errors_keep_short_waits():
+    waits = []
+    statuses = iter([httpx.Response(503)])
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: next(statuses, None) or text_reply('{"value": 1}')))
+    client = GeminiClient(LearningConfig(api_key="k", model="m"), http=http, sleep=waits.append)
+    client.generate_json(system="s", prompt="p", model=Answer)
+    assert waits == [0.5]
+
+
 def test_permanent_error_is_not_retried():
     calls = []
 

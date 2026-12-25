@@ -105,13 +105,13 @@ def test_summarise_and_examples():
             {
                 "_SummaryDraft": {
                     "context_sufficient": True,
-                    "summary": ["It surrounds the cell."],
-                    "key_points": ["Selectively permeable"],
+                    "summary": ["ഇത് കോശത്തെ പൊതിയുന്നു."],
+                    "key_points": ["ഇത് selectively permeable ആണ്"],
                     "takeaway": "It controls entry.",
                 },
                 "_ExamplesDraft": {
                     "context_sufficient": True,
-                    "examples": [{"title": "A school gate", "steps": ["Only students enter"]}],
+                    "examples": [{"title": "A school gate", "steps": ["വിദ്യാർത്ഥികൾ മാത്രം അകത്ത് കടക്കുന്നു"]}],
                     "concept_visual": {
                         "title": "Membrane",
                         "nodes": [

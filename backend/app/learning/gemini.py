@@ -121,7 +121,9 @@ class GeminiClient:
         url = f"{self.config.base_url}/models/{model}:generateContent"
         headers = {"x-goog-api-key": self.config.api_key, "Content-Type": "application/json"}
         last_error = "unknown error"
+        response = None
         for attempt in range(3):
+            response = None
             try:
                 if self._http is not None:
                     response = self._http.post(url, headers=headers, json=body, timeout=self.config.timeout_seconds)
@@ -143,8 +145,21 @@ class GeminiClient:
                 if response.status_code not in _RETRY_STATUS:
                     raise GeminiError(f"Gemini request failed ({last_error}).")
             if attempt < 2:
-                self._sleep(0.5 * (attempt + 1))
+                self._sleep(self._retry_delay(response, attempt))
+        if response is not None and response.status_code == 429:
+            raise GeminiError("The AI service is busy (rate limit reached). Please try again in a minute.")
         raise GeminiError(f"Gemini request failed after retries ({last_error}).")
+
+    @staticmethod
+    def _retry_delay(response: Optional[httpx.Response], attempt: int) -> float:
+        """Short waits for server errors; longer ones for rate limits (429), which live
+        testing showed need more than a second to clear. Retry-After is honoured, capped."""
+        if response is not None and response.status_code == 429:
+            retry_after = response.headers.get("retry-after", "")
+            if retry_after.isdigit():
+                return min(float(retry_after), 10.0)
+            return 2.0 * (attempt + 1)
+        return 0.5 * (attempt + 1)
 
     @staticmethod
     def _parts(payload: dict) -> list[dict]:
@@ -163,7 +178,9 @@ class GeminiClient:
         return parts
 
     def _add_thinking(self, generation_config: dict) -> None:
-        if self.config.thinking_budget is not None:
+        if self.config.thinking_level is not None:
+            generation_config["thinkingConfig"] = {"thinkingLevel": self.config.thinking_level}
+        elif self.config.thinking_budget is not None:
             generation_config["thinkingConfig"] = {"thinkingBudget": self.config.thinking_budget}
 
     # --- text / JSON ------------------------------------------------------------

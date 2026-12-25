@@ -18,7 +18,7 @@ EXPLAIN_JSON = {
     "context_sufficient": True,
     "explanation_ml": "കോശത്തെ പൊതിഞ്ഞിരിക്കുന്ന നേർത്ത പാളിയാണ് Cell Membrane.",
     "key_terms": [{"english": "Cell Membrane", "malayalam": "കോശസ്തരം", "definition": "Outer layer of a cell"}],
-    "summary": ["The cell membrane surrounds the cell."],
+    "summary": ["Cell membrane കോശത്തെ പൊതിയുന്നു."],
 }
 
 QUESTIONS_JSON = {

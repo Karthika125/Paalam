@@ -44,6 +44,9 @@ class LearningConfig:
     # thinkingBudget: 0 with a 400. Set a number only for a model that accepts it (on 2.5
     # models thinking tokens count against maxOutputTokens and can cut replies off).
     thinking_budget: Optional[int] = field(default_factory=lambda: _thinking_budget())
+    # Gemini 3 models take a thinking level instead ("minimal", "low", "medium", "high").
+    # Used instead of thinking_budget when set. "off" sends nothing.
+    thinking_level: Optional[str] = field(default_factory=lambda: _thinking_level())
     # Prompts are capped at this many characters of textbook context.
     max_context_chars: int = field(default_factory=lambda: int(_env("LEARNING_MAX_CONTEXT_CHARS", "16000")))
 
@@ -53,6 +56,11 @@ def _thinking_budget() -> Optional[int]:
     if raw in {"", "off", "none"}:
         return None
     return int(raw)
+
+
+def _thinking_level() -> Optional[str]:
+    raw = os.getenv("GEMINI_THINKING_LEVEL", "off").strip().lower()
+    return None if raw in {"", "off", "none"} else raw
 
 
 def get_learning_config() -> LearningConfig:
