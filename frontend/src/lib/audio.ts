@@ -79,19 +79,25 @@ export class WavRecorder {
 
     this.chunks = [];
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    this.context = new AudioCtx();
-    this.inputSampleRate = this.context.sampleRate;
-    this.source = this.context.createMediaStreamSource(this.stream);
-    this.processor = this.context.createScriptProcessor(4096, 1, 1);
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.context = new AudioCtx();
+      this.inputSampleRate = this.context.sampleRate;
+      this.source = this.context.createMediaStreamSource(this.stream);
+      this.processor = this.context.createScriptProcessor(4096, 1, 1);
 
-    this.processor.onaudioprocess = (event) => {
-      const channelData = event.inputBuffer.getChannelData(0);
-      this.chunks.push(new Float32Array(channelData));
-    };
+      this.processor.onaudioprocess = (event) => {
+        const channelData = event.inputBuffer.getChannelData(0);
+        this.chunks.push(new Float32Array(channelData));
+      };
 
-    this.source.connect(this.processor);
-    this.processor.connect(this.context.destination);
+      this.source.connect(this.processor);
+      this.processor.connect(this.context.destination);
+    } catch (err) {
+      // Stop the microphone stream we already opened before reporting the failure.
+      this.cleanup();
+      throw err;
+    }
   }
 
   async stop(): Promise<Blob> {

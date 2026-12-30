@@ -21,9 +21,12 @@ export function AudioPlayer({
   const [loading, setLoading] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       audioRef.current?.pause();
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
@@ -53,6 +56,8 @@ export function AudioPlayer({
     setLoading(true);
     try {
       const synth = cachedAudio ?? (await synthesizeSpeech({ text }));
+      // The student left this view while speech was being generated: do not start playback.
+      if (!mountedRef.current) return;
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
       }
@@ -67,6 +72,10 @@ export function AudioPlayer({
       };
       audioRef.current = audio;
       await audio.play();
+      if (!mountedRef.current) {
+        audio.pause();
+        return;
+      }
       setPlaying(true);
     } catch (err) {
       setError(err);

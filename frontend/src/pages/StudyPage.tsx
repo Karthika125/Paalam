@@ -5,7 +5,7 @@ import {
   Mic,
   MicOff,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   buildLearningRequestFromRetrieve,
   buildOfflinePack,
@@ -36,6 +36,7 @@ import type {
 } from "../types/api";
 
 type StudyTab = "explain" | "summary" | "examples" | "quiz";
+type LoadingKey = StudyTab | "retrieve";
 
 interface StudyPageProps {
   chapters: SavedChapterEntry[];
@@ -66,18 +67,28 @@ export function StudyPage({
   const [examplesData, setExamplesData] = useState<ExamplesResponse | null>(null);
   const [quizData, setQuizData] = useState<QuizResponse | null>(null);
 
-  const [loadingTab, setLoadingTab] = useState<StudyTab | "retrieve" | null>(null);
+  // Loading is tracked per view so one request finishing does not hide another's spinner.
+  const [loading, setLoading] = useState<Partial<Record<LoadingKey, boolean>>>({});
+  const isLoading = (key: LoadingKey) => Boolean(loading[key]);
+  const setLoadingFor = (key: LoadingKey, value: boolean) =>
+    setLoading((prev) => ({ ...prev, [key]: value }));
+  // Bumped on every new search; responses from an older search are ignored.
+  const searchGeneration = useRef(0);
   const [savingPack, setSavingPack] = useState(false);
   const [packSavedMessage, setPackSavedMessage] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
 
+  // Follow the chapter chosen in Scan or Library only when that choice changes,
+  // so the student can still pick another chapter in the dropdown.
   useEffect(() => {
-    if (initialChapterId) {
-      setChapterId(initialChapterId);
-    } else if (!chapterId && chapters[0]?.chapter_id) {
+    if (initialChapterId) setChapterId(initialChapterId);
+  }, [initialChapterId]);
+
+  useEffect(() => {
+    if (!chapterId && chapters[0]?.chapter_id) {
       setChapterId(chapters[0].chapter_id);
     }
-  }, [initialChapterId, chapters, chapterId]);
+  }, [chapters, chapterId]);
 
   const handleVoiceTranscript = useCallback((text: string) => {
     setQuery(text);
@@ -99,14 +110,17 @@ export function StudyPage({
       return;
     }
 
+    const generation = ++searchGeneration.current;
     setError(null);
     setPackSavedMessage(null);
+    // Clear the old passages so a failed search is retried as a search, not as the old topic.
+    setRetrieved(null);
     setExplainData(null);
     setSummaryData(null);
     setExamplesData(null);
     setQuizData(null);
     setActiveTab("explain");
-    setLoadingTab("retrieve");
+    setLoading({ retrieve: true });
 
     try {
       const ret = await retrieveTextbookPassages({
@@ -114,48 +128,61 @@ export function StudyPage({
         query: trimmedQuery,
         top_k: 3,
       });
+      if (generation !== searchGeneration.current) return;
       setRetrieved(ret);
 
-      setLoadingTab("explain");
+      setLoading((prev) => ({ ...prev, retrieve: false, explain: true }));
       const learningReq = buildLearningRequestFromRetrieve(ret, {
         learning_level: profile.learning_level,
         language_balance: profile.language_balance,
       });
-      setExplainData(await explainTopic(learningReq));
+      const explained = await explainTopic(learningReq);
+      if (generation !== searchGeneration.current) return;
+      setExplainData(explained);
     } catch (err) {
-      setError(err);
+      if (generation === searchGeneration.current) setError(err);
     } finally {
-      setLoadingTab(null);
+      if (generation === searchGeneration.current) {
+        setLoading((prev) => ({ ...prev, retrieve: false, explain: false }));
+      }
     }
   };
 
   const loadTab = async (tab: StudyTab) => {
     setActiveTab(tab);
-    if (!retrieved) return;
+    if (!retrieved || isLoading(tab)) return;
 
     if (tab === "explain" && explainData) return;
     if (tab === "summary" && summaryData) return;
     if (tab === "examples" && examplesData) return;
     if (tab === "quiz" && quizData) return;
 
+    const generation = searchGeneration.current;
     setError(null);
-    setLoadingTab(tab);
+    setLoadingFor(tab, true);
     const req = buildLearningRequestFromRetrieve(retrieved, {
       learning_level: profile.learning_level,
       language_balance: profile.language_balance,
     });
 
     try {
-      if (tab === "explain") setExplainData(await explainTopic(req));
-      else if (tab === "summary") setSummaryData(await summariseTopic(req));
-      else if (tab === "examples") setExamplesData(await getTopicExamples(req));
-      else if (tab === "quiz") {
-        setQuizData(await generateQuiz({ ...req, num_questions: 4, short_answer_count: 1 }));
+      if (tab === "explain") {
+        const data = await explainTopic(req);
+        if (generation === searchGeneration.current) setExplainData(data);
+      } else if (tab === "summary") {
+        const data = await summariseTopic(req);
+        if (generation === searchGeneration.current) setSummaryData(data);
+      } else if (tab === "examples") {
+        const data = await getTopicExamples(req);
+        if (generation === searchGeneration.current) setExamplesData(data);
+      } else if (tab === "quiz") {
+        const data = await generateQuiz({ ...req, num_questions: 4, short_answer_count: 1 });
+        if (generation === searchGeneration.current) setQuizData(data);
       }
     } catch (err) {
-      setError(err);
+      if (generation === searchGeneration.current) setError(err);
     } finally {
-      setLoadingTab(null);
+      if (generation === searchGeneration.current) setLoadingFor(tab, false);
     }
   };
 
@@ -278,10 +305,10 @@ export function StudyPage({
 
               <button
                 type="submit"
-                disabled={loadingTab !== null}
+                disabled={isLoading("retrieve") || isLoading("explain")}
                 className="inline-flex h-11 shrink-0 items-center gap-2 rounded-full bg-porcelain px-5 text-xs font-semibold text-obsidian transition hover:bg-[#7fd1bc] disabled:opacity-50"
               >
-                {loadingTab === "retrieve" ? (
+                {isLoading("retrieve") ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
                   <>
@@ -370,10 +397,10 @@ export function StudyPage({
             )}
           </div>
 
-          {(loadingTab === "retrieve" || loadingTab === activeTab) && (
+          {(isLoading("retrieve") || isLoading(activeTab)) && (
             <LoadingCard
               label={
-                loadingTab === "retrieve"
+                isLoading("retrieve")
                   ? "Searching textbook passages"
                   : activeTab === "explain"
                     ? "Composing bilingual explanation"
@@ -388,7 +415,7 @@ export function StudyPage({
           )}
 
           {/* Explain sheet */}
-          {activeTab === "explain" && explainData && loadingTab !== "explain" && (
+          {activeTab === "explain" && explainData && !isLoading("explain") && (
             <div className="animate-rise space-y-5">
               {!explainData.grounded ? (
                 <UngroundedNotice topic={explainData.topic} />
@@ -463,7 +490,7 @@ export function StudyPage({
           )}
 
           {/* Summary sheet */}
-          {activeTab === "summary" && summaryData && loadingTab !== "summary" && (
+          {activeTab === "summary" && summaryData && !isLoading("summary") && (
             <div className="animate-rise">
               {!summaryData.grounded ? (
                 <UngroundedNotice topic={summaryData.topic} />
@@ -523,7 +550,7 @@ export function StudyPage({
           )}
 
           {/* Examples & Concept Map */}
-          {activeTab === "examples" && examplesData && loadingTab !== "examples" && (
+          {activeTab === "examples" && examplesData && !isLoading("examples") && (
             <div className="animate-rise space-y-5">
               {!examplesData.grounded ? (
                 <UngroundedNotice topic={examplesData.topic} />
@@ -570,7 +597,7 @@ export function StudyPage({
           )}
 
           {/* Quiz */}
-          {activeTab === "quiz" && quizData && loadingTab !== "quiz" && (
+          {activeTab === "quiz" && quizData && !isLoading("quiz") && (
             <div className="animate-rise space-y-4">
               {!quizData.grounded || quizData.questions.length === 0 ? (
                 <UngroundedNotice topic={quizData.topic} />

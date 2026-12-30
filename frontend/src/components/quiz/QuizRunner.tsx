@@ -17,13 +17,16 @@ interface QuizRunnerProps {
   onAdapted?: (adaptation: AdaptResponse) => void;
 }
 
+function countMcq(questions: QuizQuestion[]): number {
+  return questions.filter((q) => q.type === "mcq").length;
+}
+
 function evaluateLocallyOffline(
   topic: string,
   questions: QuizQuestion[],
   answers: StudentAnswer[],
 ): QuizEvaluateResponse {
   const answerMap = new Map(answers.map((a) => [a.question_id, a]));
-  let scoreTotal = 0;
   let correctCount = 0;
 
   const results = questions.map((q) => {
@@ -32,7 +35,6 @@ function evaluateLocallyOffline(
       const correct = ans?.selected_index === q.correct_index;
       if (correct) {
         correctCount += 1;
-        scoreTotal += 1;
       }
       return {
         question_id: q.id,
@@ -56,12 +58,12 @@ function evaluateLocallyOffline(
     };
   });
 
-  const mcqQuestions = questions.filter((q) => q.type === "mcq");
-  const denom = mcqQuestions.length || questions.length || 1;
-  const mcqScore = results
-    .filter((r) => questions.find((q) => q.id === r.question_id)?.type === "mcq")
-    .reduce((sum, r) => sum + r.score, 0);
-  const scorePercent = Math.round(((mcqQuestions.length ? mcqScore : scoreTotal) / denom) * 100);
+  // Offline, only MCQs can be marked, so the score (and any adaptation) comes from them.
+  // With no MCQs the score just reflects attempted short answers and the profile is left alone.
+  const mcqCount = countMcq(questions);
+  const scorePercent = mcqCount
+    ? Math.round((correctCount / mcqCount) * 100)
+    : Math.round((results.reduce((sum, r) => sum + r.score, 0) / (questions.length || 1)) * 100);
 
   const adaptation: AdaptResponse =
     scorePercent < 40
@@ -104,6 +106,7 @@ export function QuizRunner({ topic, questions, isOnline, onAdapted }: QuizRunner
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [evaluation, setEvaluation] = useState<QuizEvaluateResponse | null>(null);
+  const [adapted, setAdapted] = useState(false);
 
   const handleSubmit = async () => {
     setError(null);
@@ -125,8 +128,11 @@ export function QuizRunner({ topic, questions, isOnline, onAdapted }: QuizRunner
       const result = isOnline
         ? await evaluateQuiz({ topic, questions, answers })
         : evaluateLocallyOffline(topic, questions, answers);
+      // Offline with no MCQs nothing could be marked, so do not change the student's level.
+      const canAdapt = isOnline || countMcq(questions) > 0;
       setEvaluation(result);
-      onAdapted?.(result.adaptation);
+      setAdapted(canAdapt);
+      if (canAdapt) onAdapted?.(result.adaptation);
     } catch (err) {
       setError(err);
     } finally {
@@ -138,6 +144,7 @@ export function QuizRunner({ topic, questions, isOnline, onAdapted }: QuizRunner
     setMcqPicks({});
     setShortAnswers({});
     setEvaluation(null);
+    setAdapted(false);
     setError(null);
   };
 
@@ -171,16 +178,23 @@ export function QuizRunner({ topic, questions, isOnline, onAdapted }: QuizRunner
           </div>
           <div className="mt-5 flex items-start gap-3 text-xs">
             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#e5a86e]" aria-hidden="true" />
-            <div className="space-y-1">
-              <p className="font-medium text-porcelain">
-                Adapted next lesson to{" "}
-                <span className="text-[#7fd1bc]">
-                  {LANGUAGE_BALANCE_LABELS[evaluation.adaptation.language_balance].en}
-                </span>{" "}
-                · {LEARNING_LEVEL_LABELS[evaluation.adaptation.learning_level]}
+            {adapted ? (
+              <div className="space-y-1">
+                <p className="font-medium text-porcelain">
+                  Adapted next lesson to{" "}
+                  <span className="text-[#7fd1bc]">
+                    {LANGUAGE_BALANCE_LABELS[evaluation.adaptation.language_balance].en}
+                  </span>{" "}
+                  · {LEARNING_LEVEL_LABELS[evaluation.adaptation.learning_level]}
+                </p>
+                <p className="text-porcelain/80">{evaluation.adaptation.rule}</p>
+              </div>
+            ) : (
+              <p className="text-porcelain/80">
+                Written answers can only be marked online, so your learning level was not changed.
+                Compare your answers with the model answers below.
               </p>
-              <p className="text-porcelain/80">{evaluation.adaptation.rule}</p>
-            </div>
+            )}
           </div>
         </div>
       )}

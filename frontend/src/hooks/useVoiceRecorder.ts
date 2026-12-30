@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { transcribeAudio } from "../api";
 import { WavRecorder } from "../lib/audio";
 
@@ -6,8 +6,19 @@ export type VoiceState = "idle" | "recording" | "transcribing";
 
 export function useVoiceRecorder(onTranscript: (text: string) => void) {
   const recorderRef = useRef<WavRecorder | null>(null);
+  const mountedRef = useRef(true);
   const [state, setState] = useState<VoiceState>("idle");
   const [error, setError] = useState<string | null>(null);
+
+  // Release the microphone if the page is left while recording.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+    };
+  }, []);
 
   const toggleRecording = useCallback(async () => {
     setError(null);
@@ -18,6 +29,11 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
       try {
         const recorder = new WavRecorder();
         await recorder.start();
+        if (!mountedRef.current) {
+          // The page was left while the browser was asking for the microphone.
+          recorder.cancel();
+          return;
+        }
         recorderRef.current = recorder;
         setState("recording");
       } catch (err) {

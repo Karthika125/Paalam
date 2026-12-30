@@ -7,7 +7,7 @@ import {
   Sparkles,
   WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isMockModeEnabled, setMockModeOverride } from "./api";
 import { PaalamLogo } from "./components/ui/PaalamLogo";
 import { useOnlineStatus } from "./hooks/useOnlineStatus";
@@ -60,17 +60,22 @@ export function App() {
   const [chapters, setChapters] = useState<SavedChapterEntry[]>([]);
   const [offlinePacks, setOfflinePacks] = useState<StoredOfflinePack[]>([]);
 
+  // Set once the student changes the profile, so the initial load does not overwrite it.
+  const profileChangedRef = useRef(false);
+
   useEffect(() => {
-    void (async () => {
-      const [loadedProfile, loadedChapters, loadedPacks] = await Promise.all([
-        loadLearningProfile(),
-        listSavedChapters(),
-        listOfflinePacks(),
-      ]);
-      setProfile(loadedProfile);
-      setChapters(loadedChapters);
-      setOfflinePacks(loadedPacks);
-    })();
+    // Each store loads on its own: if IndexedDB fails for one, the others still load.
+    void loadLearningProfile()
+      .then((loaded) => {
+        if (!profileChangedRef.current) setProfile(loaded);
+      })
+      .catch(() => undefined);
+    void listSavedChapters()
+      .then(setChapters)
+      .catch(() => undefined);
+    void listOfflinePacks()
+      .then(setOfflinePacks)
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -107,6 +112,7 @@ export function App() {
   }, []);
 
   const handleUpdateProfile = useCallback(async (next: LearningProfile) => {
+    profileChangedRef.current = true;
     setProfile(next);
     await saveLearningProfile(next);
   }, []);

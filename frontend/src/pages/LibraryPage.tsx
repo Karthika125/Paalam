@@ -171,7 +171,11 @@ export function LibraryPage({
               accept="image/*,application/pdf"
               capture="environment"
               className="sr-only"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => {
+                setFile(e.target.files?.[0] ?? null);
+                // Clear so the same file can be picked again after an upload.
+                e.target.value = "";
+              }}
             />
           </label>
 

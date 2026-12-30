@@ -107,7 +107,8 @@ export function OfflinePage({ packs, isOnline, onDeletePack, onAdapted }: Offlin
 
           {/* Active pack reader */}
           {active && (
-            <div className="animate-rise space-y-5 lg:col-span-8">
+            // Keyed by pack so audio and quiz answers never carry over to another pack.
+            <div key={active.id} className="animate-rise space-y-5 lg:col-span-8">
               <section className="surface-porcelain space-y-6 rounded-[2rem] p-7 sm:p-9">
                 <header className="flex flex-wrap items-start justify-between gap-3 border-b border-hairline pb-4">
                   <div>

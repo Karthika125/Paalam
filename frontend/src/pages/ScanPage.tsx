@@ -194,14 +194,21 @@ export function ScanPage({
           accept="image/*"
           capture="environment"
           className="sr-only"
-          onChange={(e) => handleSelectFile(e.target.files?.[0] ?? null)}
+          onChange={(e) => {
+            handleSelectFile(e.target.files?.[0] ?? null);
+            // Clear so picking the same file again (after Reset or a failed scan) still fires.
+            e.target.value = "";
+          }}
         />
         <input
           ref={fileInputRef}
           type="file"
           accept="image/*,application/pdf"
           className="sr-only"
-          onChange={(e) => handleSelectFile(e.target.files?.[0] ?? null)}
+          onChange={(e) => {
+            handleSelectFile(e.target.files?.[0] ?? null);
+            e.target.value = "";
+          }}
         />
 
         {!file ? (
