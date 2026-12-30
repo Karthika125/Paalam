@@ -1,0 +1,19 @@
+{
+  "name": "Paalam — Bilingual Science Bridge",
+  "short_name": "Paalam",
+  "description": "A GenAI-powered Malayalam-to-English science learning companion for Kerala Plus One students.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F5F0",
+  "theme_color": "#0F5C4D",
+  "lang": "en-IN",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
