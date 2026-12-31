@@ -50,6 +50,6 @@ npm run dev
 ## Key API Integration Notes
 
 - **Envelope unwrapping:** `src/api/client.ts` unwraps `{ success, data, error }` and throws typed `ApiError` instances with friendly messages for `409`, `413`, `415`, `422`, `502`, `503`, and network failures.
-- **Retrieve → Explain bridge:** `src/api/bridge.ts` maps `retrieve.data.content` → `textbook_context`, `retrieve.data.topic` → `topic`, and passes `sources` through unchanged.
+- **Retrieve → Explain bridge:** `src/api/bridge.ts` maps `retrieve.data.content` → `textbook_context` and passes `sources` through unchanged. `topic` is the student's question when there is one (Study query, Scan topic focus), otherwise `retrieve.data.topic`.
 - **Voice input:** `src/lib/audio.ts` records 16 kHz mono WAV in memory via Web Audio API and POSTs raw bytes with `Content-Type: audio/wav` (since Chrome/Safari `webm`/`mp4` recordings return `415`).
 - **Offline packs & chapter tracking:** `src/lib/db.ts` stores saved `chapter_id`s, offline lesson packs, cached TTS WAV audio, and the adaptive learning profile in IndexedDB.

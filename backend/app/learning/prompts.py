@@ -13,7 +13,11 @@ SYSTEM = (
     "3. Write Malayalam in Malayalam script. Keep important scientific terms in English, and give their "
     "Malayalam meaning when you first use them.\n"
     "4. Be scientifically accurate. Prefer simple words and short sentences.\n"
-    "5. Output only the JSON object that was asked for."
+    "5. Output only the JSON object that was asked for.\n"
+    "6. Do not greet the student or add opening or closing pleasantries (no \"Hello\", \"ഹലോ\", "
+    "\"കൂട്ടുകാരേ\"). Start directly with the science.\n"
+    "7. Every summary sentence, key point and takeaway must state something the context says. Do not add "
+    "general knowledge, even if it is true."
 )
 
 BALANCE = {
@@ -60,8 +64,11 @@ LEVEL = {
 
 
 def _context_block(req: LearningRequest) -> str:
+    # The topic may be the student's own question ("What is active transport?"); the context
+    # is the retrieved passages, which often cover more than that question.
     return (
-        f"Topic: {req.topic}\n"
+        f"Topic or student's question: {req.topic}\n"
+        "Focus on this topic or question. Use other parts of the context only where they help answer it.\n"
         f"{BALANCE[req.language_balance]}\n"
         f"{SCRIPT_RULE}\n"
         f"{LEVEL[req.learning_level]}\n\n"
