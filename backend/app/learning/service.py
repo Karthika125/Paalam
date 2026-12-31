@@ -77,16 +77,37 @@ class _GradeDraft(BaseModel):
 _VERDICT_SCORE = {"correct": 1.0, "partial": 0.5, "incorrect": 0.0}
 
 
+_BRACKETED = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+_WORD_LETTER = re.compile(r"[A-Za-z\u0D00-\u0D7F]")
+# Share of words (outside brackets) that must be Malayalam for a sentence to count as
+# Malayalam. Real balanced sentences from the 2026-12-31 runs scored 0.30 to 0.71, because
+# English terms are kept; English sentences with only bracketed glosses scored 0.
+_MIN_MALAYALAM_WORD_SHARE = 0.25
+
+
+def _is_mainly_malayalam(item: str) -> bool:
+    """True when the sentence itself is Malayalam, not English with Malayalam glosses
+    in brackets ("Active transport (സജീവ കടത്തൽ) is seen in the sodium potassium pump")."""
+    words = [w for w in _BRACKETED.sub(" ", item).split() if _WORD_LETTER.search(w)]
+    if not words:
+        return False
+    malayalam_words = sum(1 for w in words if _MALAYALAM.search(w))
+    return malayalam_words >= _MIN_MALAYALAM_WORD_SHARE * len(words)
+
+
 def _require_mostly_malayalam(req: LearningRequest, items: list[str], label: str) -> None:
-    """In live tests summaries and examples drifted into English even in balanced mode.
-    Outside english_heavy, at least half of the items must contain Malayalam script."""
+    """In live tests summaries and examples drifted into English even in balanced mode,
+    sometimes with Malayalam only as glosses in brackets. Outside english_heavy, at least
+    half of the items must be written mainly in Malayalam (see _is_mainly_malayalam)."""
     if req.language_balance == "english_heavy" or not items:
         return
-    with_malayalam = sum(1 for item in items if _MALAYALAM.search(item))
-    if with_malayalam * 2 < len(items):
+    in_malayalam = sum(1 for item in items if _is_mainly_malayalam(item))
+    if in_malayalam * 2 < len(items):
         raise ValueError(
-            f"only {with_malayalam} of {len(items)} {label} contain Malayalam; with language balance "
-            f"'{req.language_balance}' the {label} must be written mainly in Malayalam script"
+            f"only {in_malayalam} of {len(items)} {label} are written in Malayalam; with language balance "
+            f"'{req.language_balance}' the {label} must be written mainly in Malayalam script. Malayalam "
+            "only in brackets after English words does not count: write the sentence itself in Malayalam "
+            "and keep just the scientific terms in English"
         )
 
 

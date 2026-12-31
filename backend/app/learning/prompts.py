@@ -56,6 +56,20 @@ SCRIPT_RULE = (
     "with a space, hyphen or brackets, for example: Cell Membrane (കോശസ്തരം), membrane-ൽ."
 )
 
+# Live run 2026-12-31: in balanced mode the recap came back as English sentences with
+# Malayalam only in brackets ("Active transport (സജീവ കടത്തൽ) is seen in ...").
+SENTENCES_IN_MALAYALAM = {
+    "malayalam_heavy": (
+        "Write each of these sentences in Malayalam, keeping only the scientific terms in English. A "
+        "Malayalam meaning in brackets after English words does not make an English sentence Malayalam."
+    ),
+    "balanced": (
+        "Write each of these sentences in Malayalam, keeping only the scientific terms in English. A "
+        "Malayalam meaning in brackets after English words does not make an English sentence Malayalam."
+    ),
+    "english_heavy": "These sentences may be in simple English, with short Malayalam glosses for hard words.",
+}
+
 LEVEL = {
     "beginner": "Student level: beginner. Assume no prior knowledge.",
     "intermediate": "Student level: intermediate. The student knows the basics.",
@@ -82,8 +96,8 @@ def explain_prompt(req: LearningRequest) -> str:
         "Task: explain this topic to the student. Fill explanation_ml with the explanation (in the requested "
         "language balance, always including Malayalam script). Fill key_terms with the important scientific "
         "terms: english form, malayalam meaning, and a one-line definition. Fill summary with 2 to 4 short "
-        "takeaway sentences written in the same language balance as the explanation (for malayalam_heavy and "
-        "balanced, mainly Malayalam script with English terms kept)."
+        "takeaway sentences written in the same language balance as the explanation. "
+        f"{SENTENCES_IN_MALAYALAM[req.language_balance]}"
     )
 
 
@@ -91,7 +105,7 @@ def summarise_prompt(req: LearningRequest) -> str:
     return (
         f"{_context_block(req)}\n\n"
         "Task: write a short summary (2 to 4 sentences in summary), 3 to 6 key_points, and one takeaway sentence, "
-        "all in the requested language balance."
+        f"all in the requested language balance. {SENTENCES_IN_MALAYALAM[req.language_balance]}"
     )
 
 
