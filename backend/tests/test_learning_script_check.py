@@ -10,7 +10,7 @@ from app.learning.router import get_llm
 from app.learning.schemas import KeyTerm
 from app.learning.script_check import problems_in_text, repair_and_check, repair_text
 from app.learning.prompts import SYSTEM
-from app.learning.service import _ExplainDraft, _without_greeting
+from app.learning.service import _ExplainDraft, _is_mainly_malayalam, _without_greeting
 from app.main import app
 from tests.learning_fakes import EXPLAIN_JSON, REQUEST, FakeLLM
 
@@ -198,6 +198,65 @@ def test_prompts_focus_on_the_question_and_forbid_greetings_and_extra_claims():
     assert "Focus on this topic or question" in llm.prompts[0]
     assert "Do not greet the student" in SYSTEM
     assert "Do not add general knowledge" in SYSTEM
+
+
+# --- balanced recap must be Malayalam, not English with glosses (live run 2026-12-31) --
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [  # real balanced output that read well, including the lowest-scoring ones
+        "Active transport-ന് ഉദാഹരണമാണ് sodium potassium pump.",
+        "Plasma membrane-ന്റെ ഒരു പ്രധാന function ആണ് transport of molecules across it.",
+        "Fluid nature cell growth (കോശ വളർച്ച), secretion, cell division എന്നിവയ്ക്ക് വളരെ പ്രധാനമാണ്.",
+        "Plasma membrane എന്നത് selectively permeable (തിരഞ്ഞെടുത്തവയെ മാത്രം കടത്തിവിടുന്ന) ഒന്നാണ്.",
+    ],
+)
+def test_balanced_malayalam_sentences_with_english_terms_count_as_malayalam(sentence):
+    assert _is_mainly_malayalam(sentence)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [  # the recap seen live: English sentences with Malayalam only in brackets
+        "Active transport (സജീവ കടത്തൽ) is seen in the sodium potassium pump (സോഡിയം പൊട്ടാസ്യം പമ്പ്).",
+        "Plasma membrane (പ്ലാസ്മ സ്തരം) helps in the transport of molecules across it.",
+        "Movement against the gradient needs energy from ATP [ഊർജ്ജം].",
+        # one Malayalam word outside brackets in an otherwise English sentence (1 of 14 words)
+        "Movement against the concentration gradient needs energy from ATP and is called active transport ആണ്.",
+        "",
+    ],
+)
+def test_english_sentences_with_bracketed_glosses_do_not_count(sentence):
+    assert not _is_mainly_malayalam(sentence)
+
+
+GLOSSED_RECAP = [
+    "Movement against the gradient needs energy from ATP and is called active transport (സജീവ കടത്തൽ).",
+    "Active transport (സജീവ കടത്തൽ) is seen in the sodium potassium pump (സോഡിയം പൊട്ടാസ്യം പമ്പ്).",
+    "Plasma membrane (പ്ലാസ്മ സ്തരം) helps in the transport of molecules across it.",
+]
+
+
+def test_balanced_explain_with_glossed_english_recap_is_regenerated():
+    draft = {**EXPLAIN_JSON, "summary": GLOSSED_RECAP}
+    app.dependency_overrides[get_llm] = lambda: FakeLLM({"_ExplainDraft": draft})
+    with pytest.raises(ValueError, match="only in brackets"):
+        client.post("/api/learning/explain", json=REQUEST)
+
+
+def test_english_heavy_explain_may_have_an_english_recap():
+    draft = {**EXPLAIN_JSON, "summary": GLOSSED_RECAP}
+    app.dependency_overrides[get_llm] = lambda: FakeLLM({"_ExplainDraft": draft})
+    res = client.post("/api/learning/explain", json={**REQUEST, "language_balance": "english_heavy"})
+    assert res.status_code == 200
+
+
+def test_summary_prompts_say_bracketed_glosses_do_not_count():
+    llm = FakeLLM({"_ExplainDraft": EXPLAIN_JSON})
+    app.dependency_overrides[get_llm] = lambda: llm
+    client.post("/api/learning/explain", json=REQUEST)
+    assert "does not make an English sentence Malayalam" in llm.prompts[0]
 
 
 def test_examples_prompt_spells_out_the_language_mix():

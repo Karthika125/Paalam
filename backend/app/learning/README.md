@@ -40,7 +40,7 @@ Errors: 422 bad request, 503 no `GEMINI_API_KEY` on the server, 502 the AI call 
 - Words in any script other than Malayalam and English also cause one regeneration (seen live: the Russian word "Здесь" in a Malayalam sentence). Greek letters, µ, Å, accented names and H₂O-style digits are allowed.
 - A greeting at the start of an explanation ("ഹലോ കൂട്ടുകാരേ,", "Hello!") is removed, and the prompts ask for no greetings and no claims beyond the context.
 - `topic` may be the student's question; the prompts tell the model to focus on it and use the rest of the context only where it helps.
-- Outside `english_heavy` mode, summaries, key points and worked-example steps must be mainly Malayalam, or the answer is regenerated once. A duplicated "Takeaway:" label from the model is removed.
+- Outside `english_heavy` mode, summaries, key points and worked-example steps must be mainly Malayalam, or the answer is regenerated once. A sentence counts as Malayalam when at least a quarter of its words outside brackets are Malayalam, so an English sentence with only a bracketed gloss ("Active transport (സജീവ കടത്തൽ) is seen in ...") does not count, while balanced sentences that keep English terms do. A duplicated "Takeaway:" label from the model is removed.
 - Rate limits (429) wait longer before retrying (Gemini's `Retry-After`, capped at 10 s) and end with a clear "busy, try again" message.
 - Quiz answers: the client sends the questions back to `/quiz/evaluate`, so the server keeps no state. MCQs are scored without AI.
 - Voice recordings are read from the request stream into memory, never written to disk, and the size limit is enforced while reading. The Gemini call runs in a worker thread so it never blocks the server.
