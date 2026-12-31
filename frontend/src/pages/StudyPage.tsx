@@ -62,6 +62,8 @@ export function StudyPage({
   const [activeTab, setActiveTab] = useState<StudyTab>("explain");
 
   const [retrieved, setRetrieved] = useState<RetrieveResponseData | null>(null);
+  // The question behind `retrieved`, sent as the lesson topic for every view.
+  const [askedQuestion, setAskedQuestion] = useState("");
   const [explainData, setExplainData] = useState<ExplainResponse | null>(null);
   const [summaryData, setSummaryData] = useState<SummariseResponse | null>(null);
   const [examplesData, setExamplesData] = useState<ExamplesResponse | null>(null);
@@ -130,12 +132,17 @@ export function StudyPage({
       });
       if (generation !== searchGeneration.current) return;
       setRetrieved(ret);
+      setAskedQuestion(trimmedQuery);
 
       setLoading((prev) => ({ ...prev, retrieve: false, explain: true }));
-      const learningReq = buildLearningRequestFromRetrieve(ret, {
-        learning_level: profile.learning_level,
-        language_balance: profile.language_balance,
-      });
+      const learningReq = buildLearningRequestFromRetrieve(
+        ret,
+        {
+          learning_level: profile.learning_level,
+          language_balance: profile.language_balance,
+        },
+        trimmedQuery,
+      );
       const explained = await explainTopic(learningReq);
       if (generation !== searchGeneration.current) return;
       setExplainData(explained);
@@ -160,10 +167,14 @@ export function StudyPage({
     const generation = searchGeneration.current;
     setError(null);
     setLoadingFor(tab, true);
-    const req = buildLearningRequestFromRetrieve(retrieved, {
-      learning_level: profile.learning_level,
-      language_balance: profile.language_balance,
-    });
+    const req = buildLearningRequestFromRetrieve(
+      retrieved,
+      {
+        learning_level: profile.learning_level,
+        language_balance: profile.language_balance,
+      },
+      askedQuestion,
+    );
 
     try {
       if (tab === "explain") {
@@ -193,10 +204,14 @@ export function StudyPage({
     setSavingPack(true);
 
     try {
-      const req = buildLearningRequestFromRetrieve(retrieved, {
-        learning_level: profile.learning_level,
-        language_balance: profile.language_balance,
-      });
+      const req = buildLearningRequestFromRetrieve(
+        retrieved,
+        {
+          learning_level: profile.learning_level,
+          language_balance: profile.language_balance,
+        },
+        askedQuestion,
+      );
       const pack = await buildOfflinePack({ ...req, num_questions: 3, short_answer_count: 1 });
 
       let cachedAudio = null;

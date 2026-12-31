@@ -51,7 +51,7 @@ Authoritative definitions are the Pydantic models in `backend/app/learning/schem
 }
 ```
 
-- `textbook_context` may be empty: when retrieve finds nothing, pass its empty `content` through and you get `grounded: false` back with no AI call. Long context is accepted and trimmed on the server. It comes from `POST /api/textbook/retrieve`: `data.content` becomes `textbook_context`, `data.topic` becomes `topic`, `data.sources` is passed through unchanged.
+- `textbook_context` may be empty: when retrieve finds nothing, pass its empty `content` through and you get `grounded: false` back with no AI call. Long context is accepted and trimmed on the server. It comes from `POST /api/textbook/retrieve`: `data.content` becomes `textbook_context` and `data.sources` is passed through unchanged. For `topic`, send the student's own question when there is one (for example "What is active transport?"), and `data.topic` (the section heading) otherwise. Sending only the heading makes the AI explain the whole section instead of answering the question; this was found in the 2026-12-31 integration run.
 - `learning_level`: `beginner`, `intermediate`, `advanced` (default `beginner`).
 - `language_balance`: `malayalam_heavy`, `balanced`, `english_heavy` (default `balanced`). Added beyond the team document so the adaptive rules have something to change.
 - Quiz and offline-pack requests also take `num_questions` (1 to 10, default 5) and `short_answer_count` (default 1, not above `num_questions`).

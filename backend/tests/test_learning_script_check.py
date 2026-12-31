@@ -9,7 +9,8 @@ from app.learning.gemini import GeminiClient
 from app.learning.router import get_llm
 from app.learning.schemas import KeyTerm
 from app.learning.script_check import problems_in_text, repair_and_check, repair_text
-from app.learning.service import _ExplainDraft
+from app.learning.prompts import SYSTEM
+from app.learning.service import _ExplainDraft, _without_greeting
 from app.main import app
 from tests.learning_fakes import EXPLAIN_JSON, REQUEST, FakeLLM
 
@@ -46,11 +47,37 @@ def test_latin_letters_inside_malayalam_words_are_reported():
         "membrane-ൽ lipids ഉണ്ട്",
         "ATPയുടെ രൂപത്തിൽ",  # Malayalam suffix on an English word is normal
         "അപ്\u200cലോഡ് ചെയ്യുക",  # zero-width non-joiner inside a valid word
+        "α-helix, β-sheet, ΔG, 5 µm, 1 Å",  # Greek letters and symbols used in science
+        "Schrödinger, naïve",  # accented Latin letters in names
+        "H₂O, CO₂, 10⁻³ m",  # sub- and superscript digits are not letters
+        "ൽ ൻ ർ ൾ ൺ ൿ ഊർജ്ജം",  # chillu letters and conjuncts
     ],
 )
 def test_valid_mixed_text_is_not_flagged(text):
     assert problems_in_text(text) == []
     assert repair_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("Здесь lipids-ൽ (ഇവിടെ ലിപിഡുകളിൽ)", "Здесь"),  # seen live: Russian "here"
+        ("नमस्ते, cell membrane", "नमस्ते"),  # Devanagari, vowel signs kept in the word
+        ("இது cell membrane", "இது"),  # Tamil
+        ("细胞 membrane", "细胞"),  # Chinese
+    ],
+)
+def test_words_in_other_scripts_are_reported(text, word):
+    problems = problems_in_text(text)
+    assert len(problems) == 1
+    assert f"'{word}'" in problems[0]
+
+
+def test_foreign_word_output_is_rejected_so_the_client_regenerates():
+    broken = {**EXPLAIN_JSON, "explanation_ml": "Здесь lipids-ൽ polar heads പുറത്തേക്ക് നോക്കുന്നു."}
+    app.dependency_overrides[get_llm] = lambda: FakeLLM({"_ExplainDraft": broken})
+    with pytest.raises(ValueError, match="another language"):
+        client.post("/api/learning/explain", json=REQUEST)
 
 
 def test_repair_and_check_fixes_nested_fields_in_place():
@@ -127,6 +154,50 @@ def test_duplicate_takeaway_label_is_removed():
     examples = client.post("/api/learning/examples", json=REQUEST).json()["data"]["examples"]
     assert examples[0]["takeaway"] == "Cell membrane ഒരു strainer പോലെ."
     assert examples[1]["takeaway"] == "Lipids ഒരു bilayer ആണ്."
+
+
+# --- greetings and the student's question (integration run 2026-12-31) ---------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ഹലോ! Cell Membrane എല്ലാ കോശങ്ങളെയും പൊതിയുന്നു.", "Cell Membrane എല്ലാ കോശങ്ങളെയും പൊതിയുന്നു."),
+        ("ഹലോ കൂട്ടുകാരേ, നമുക്ക് Cell Membrane പഠിക്കാം.", "നമുക്ക് Cell Membrane പഠിക്കാം."),
+        ("Hello! Let us study the Cell Membrane.", "Let us study the Cell Membrane."),
+    ],
+)
+def test_opening_greeting_is_removed(text, expected):
+    assert _without_greeting(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Hydrogen bonds hold the strands together.",  # starts like "hi"/"h" but is not a greeting
+        "Cell Membrane (കോശസ്തരം) കോശത്തെ പൊതിയുന്നു. ഹലോ!",  # only an opening greeting is removed
+        "ഹലോ!",  # nothing left after the greeting, so keep the text
+    ],
+)
+def test_text_without_an_opening_greeting_is_kept(text):
+    assert _without_greeting(text) == text
+
+
+def test_explain_endpoint_removes_the_greeting():
+    greeted = {**EXPLAIN_JSON, "explanation_ml": "ഹലോ കൂട്ടുകാരേ, Cell Membrane കോശത്തെ പൊതിയുന്നു."}
+    app.dependency_overrides[get_llm] = lambda: FakeLLM({"_ExplainDraft": greeted})
+    data = client.post("/api/learning/explain", json=REQUEST).json()["data"]
+    assert data["explanation_ml"] == "Cell Membrane കോശത്തെ പൊതിയുന്നു."
+
+
+def test_prompts_focus_on_the_question_and_forbid_greetings_and_extra_claims():
+    llm = FakeLLM({"_ExplainDraft": EXPLAIN_JSON})
+    app.dependency_overrides[get_llm] = lambda: llm
+    client.post("/api/learning/explain", json={**REQUEST, "topic": "What is active transport?"})
+    assert "Topic or student's question: What is active transport?" in llm.prompts[0]
+    assert "Focus on this topic or question" in llm.prompts[0]
+    assert "Do not greet the student" in SYSTEM
+    assert "Do not add general knowledge" in SYSTEM
 
 
 def test_examples_prompt_spells_out_the_language_mix():

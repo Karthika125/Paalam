@@ -37,6 +37,9 @@ Errors: 422 bad request, 503 no `GEMINI_API_KEY` on the server, 502 the AI call 
 - Question ids sent to `/quiz/evaluate` must be unique, and each question answered at most once.
 - An explanation with no Malayalam script is rejected and regenerated.
 - Malayalam script is checked in every AI answer (`script_check.py`): underscores between syllables are removed, and Latin letters inside a Malayalam word (for example "കോEll") cause one regeneration. Both glitches were seen live with `gemini-3.5-flash-lite`; a script rule in every prompt now prevents them in most runs.
+- Words in any script other than Malayalam and English also cause one regeneration (seen live: the Russian word "Здесь" in a Malayalam sentence). Greek letters, µ, Å, accented names and H₂O-style digits are allowed.
+- A greeting at the start of an explanation ("ഹലോ കൂട്ടുകാരേ,", "Hello!") is removed, and the prompts ask for no greetings and no claims beyond the context.
+- `topic` may be the student's question; the prompts tell the model to focus on it and use the rest of the context only where it helps.
 - Outside `english_heavy` mode, summaries, key points and worked-example steps must be mainly Malayalam, or the answer is regenerated once. A duplicated "Takeaway:" label from the model is removed.
 - Rate limits (429) wait longer before retrying (Gemini's `Retry-After`, capped at 10 s) and end with a clear "busy, try again" message.
 - Quiz answers: the client sends the questions back to `/quiz/evaluate`, so the server keeps no state. MCQs are scored without AI.

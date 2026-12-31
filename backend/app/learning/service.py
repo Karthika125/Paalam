@@ -101,9 +101,23 @@ def _without_label(example: WorkedExample) -> WorkedExample:
     return example
 
 
+# A greeting at the very start, up to three words, ending in punctuation. Seen live:
+# "ഹലോ! Cell Membrane ...", "ഹലോ കൂട്ടുകാരേ, നമുക്ക് ...", "Hello! Let us study ...".
+_GREETING = re.compile(
+    r"^\s*(?:hello|hi|hey|ഹലോ|ഹായ്|നമസ്കാരം)(?:\s+[^\s.!?,]+){0,2}\s*[!,.]\s*",
+    re.IGNORECASE,
+)
+
+
+def _without_greeting(text: str) -> str:
+    rest = _GREETING.sub("", text, count=1)
+    return rest if rest.strip() else text
+
+
 def _explain_checks(req: LearningRequest) -> Callable[[_ExplainDraft], None]:
     def check(draft: _ExplainDraft) -> None:
         repair_and_check(draft)
+        draft.explanation_ml = _without_greeting(draft.explanation_ml)
         if not draft.context_sufficient:
             return
         if not _MALAYALAM.search(draft.explanation_ml):

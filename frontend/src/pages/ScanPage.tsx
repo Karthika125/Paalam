@@ -155,10 +155,16 @@ export function ScanPage({
       });
 
       setStep("translating");
-      const learningReq = buildLearningRequestFromRetrieve(retrieved, {
-        learning_level: profile.learning_level,
-        language_balance: profile.language_balance,
-      });
+      // Only a typed topic focus is the student's own question; otherwise the
+      // section heading from retrieve is the right topic for the whole page.
+      const learningReq = buildLearningRequestFromRetrieve(
+        retrieved,
+        {
+          learning_level: profile.learning_level,
+          language_balance: profile.language_balance,
+        },
+        topicFocus,
+      );
       const explanation = await explainTopic(learningReq);
 
       setResultChapterId(processed.chapter_id);
