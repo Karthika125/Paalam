@@ -5,7 +5,7 @@
 # backend code at HEAD (backend/ must have no uncommitted changes).
 #
 #   deploy/aws/deploy.sh               # create or update, upload, restart, health check
-#   deploy/aws/deploy.sh --rotate-key  # also re-upload the Gemini key from backend/.env
+#   deploy/aws/deploy.sh --rotate-key  # also re-upload GEMINI_API_KEY and OPENAI_API_KEY from backend/.env
 #
 # Env overrides: AWS_PROFILE, PAALAM_AWS_ACCOUNT (else deploy/aws/.account), the account this may touch.
 set -euo pipefail
@@ -16,6 +16,7 @@ export MSYS_NO_PATHCONV=1
 STACK=paalam
 REGION=ap-southeast-2
 PARAM=/paalam/gemini-api-key
+OPENAI_PARAM=/paalam/openai-api-key
 # The AWS account these scripts may touch: PAALAM_AWS_ACCOUNT, or the account id in
 # deploy/aws/.account (git-ignored, so the public repo does not publish it).
 EXPECTED_ACCOUNT=${PAALAM_AWS_ACCOUNT:-$(tr -d ' \r\n' < "$(dirname "$0")/.account" 2>/dev/null || true)}
@@ -56,19 +57,28 @@ if published=$(curl -fsS --max-time 15 https://www.cloudflare.com/ips-v4 2>/dev/
   fi
 fi
 
-# --- 1. Gemini key in SSM (SecureString, outside the stack) ------------------------------
-if $ROTATE_KEY || ! aws_ ssm get-parameter --name "$PARAM" >/dev/null 2>&1; then
-  log "Storing the Gemini key from backend/.env in SSM $PARAM (value not printed)"
-  KEYFILE="$WORK/key"
-  sed -n 's/^GEMINI_API_KEY=//p' backend/.env | head -n 1 | tr -d '\r\n' | sed -e 's/^"//' -e 's/"$//' > "$KEYFILE"
-  if [ ! -s "$KEYFILE" ]; then echo "GEMINI_API_KEY is missing from backend/.env" >&2; exit 1; fi
-  if aws_ ssm get-parameter --name "$PARAM" >/dev/null 2>&1; then
-    aws_ ssm put-parameter --name "$PARAM" --type SecureString --overwrite --value "file://$KEYFILE" >/dev/null
+# --- 1. API keys in SSM (SecureStrings, outside the stack) ------------------------------
+# store_key <ENV_NAME> <parameter>: copy a key from backend/.env into SSM without printing it.
+# Keys missing from backend/.env are skipped; at least one of the two must end up stored.
+store_key() {
+  local name=$1 param=$2 keyfile="$WORK/key"
+  if ! $ROTATE_KEY && aws_ ssm get-parameter --name "$param" >/dev/null 2>&1; then return 0; fi
+  sed -n "s/^$name=//p" backend/.env | head -n 1 | tr -d '\r\n' | sed -e 's/^"//' -e 's/"$//' > "$keyfile"
+  if [ ! -s "$keyfile" ]; then rm -f "$keyfile"; return 0; fi
+  log "Storing $name from backend/.env in SSM $param (value not printed)"
+  if aws_ ssm get-parameter --name "$param" >/dev/null 2>&1; then
+    aws_ ssm put-parameter --name "$param" --type SecureString --overwrite --value "file://$keyfile" >/dev/null
   else
-    aws_ ssm put-parameter --name "$PARAM" --type SecureString \
-      --value "file://$KEYFILE" --tags Key=Project,Value=paalam >/dev/null
+    aws_ ssm put-parameter --name "$param" --type SecureString \
+      --value "file://$keyfile" --tags Key=Project,Value=paalam >/dev/null
   fi
-  rm -f "$KEYFILE"
+  rm -f "$keyfile"
+}
+store_key GEMINI_API_KEY "$PARAM"
+store_key OPENAI_API_KEY "$OPENAI_PARAM"
+if ! aws_ ssm get-parameter --name "$PARAM" >/dev/null 2>&1 && ! aws_ ssm get-parameter --name "$OPENAI_PARAM" >/dev/null 2>&1; then
+  echo "No API key: set GEMINI_API_KEY or OPENAI_API_KEY in backend/.env." >&2
+  exit 1
 fi
 
 # --- 2. package the backend ----------------------------------------------------------
@@ -110,8 +120,9 @@ for _ in $(seq 1 60); do
 done
 [ -n "$BUCKET" ] || { echo "Bucket was not created." >&2; exit 1; }
 
-log "Uploading backend release to s3://$BUCKET"
+log "Uploading backend release and install script to s3://$BUCKET"
 aws_ s3 cp "$WORK/backend.tar.gz" "s3://$BUCKET/releases/backend.tar.gz" --only-show-errors
+aws_ s3 cp deploy/aws/server-update.sh "s3://$BUCKET/releases/server-update.sh" --only-show-errors
 
 # --- 5. wait for the stack -----------------------------------------------------------
 if [ "$MODE" = create ]; then
@@ -148,11 +159,20 @@ for _ in $(seq 1 60); do
   sleep 10
 done
 
-# --- 6. on updates, install the new release on the running server ---------------------
-if [ "$MODE" != create ]; then
-  log "Installing the release on $INSTANCE"
-  run_on_server /opt/paalam/bin/update.sh || { echo "Release install failed." >&2; exit 1; }
+# --- 6. install the release with deploy/aws/server-update.sh -----------------------------
+# The script travels with each release (so changes to it, like adding the OpenAI key, reach
+# the running server without replacing it). On a new stack, let the first-boot install finish
+# first so two installs never run at once.
+if [ "$MODE" = create ]; then
+  log "Waiting for the first-boot install"
+  for _ in $(seq 1 40); do
+    run_on_server "curl -fsS --max-time 5 http://localhost:8080/api/health" 2>/dev/null | grep -q '"ok"' && break
+    sleep 15
+  done
 fi
+log "Installing the release on $INSTANCE"
+run_on_server "aws s3 cp s3://$BUCKET/releases/server-update.sh /opt/paalam/bin/server-update.sh --region $REGION --only-show-errors && chmod 700 /opt/paalam/bin/server-update.sh && /opt/paalam/bin/server-update.sh $BUCKET $REGION" \
+  || { echo "Release install failed." >&2; exit 1; }
 
 # --- 7. health check from the server itself (its firewall only admits Cloudflare) ------
 log "Waiting for the API (first boot installs Python packages, about 5 to 10 minutes)"

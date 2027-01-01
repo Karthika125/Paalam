@@ -74,3 +74,52 @@ def _thinking_level() -> Optional[str]:
 def get_learning_config() -> LearningConfig:
     """Fresh config reflecting current environment variables."""
     return LearningConfig()
+
+
+@dataclass
+class OpenAIConfig:
+    """OpenAI settings, used when AI_PROVIDER (or TTS_PROVIDER) is "openai".
+
+    Model ids are configurable because the ids available to a key change over time."""
+
+    api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", "").strip())
+    model: str = field(default_factory=lambda: _env("OPENAI_MODEL", "gpt-5.4-mini"))
+    stt_model: str = field(default_factory=lambda: _env("OPENAI_STT_MODEL", "gpt-4o-transcribe"))
+    tts_model: str = field(default_factory=lambda: _env("OPENAI_TTS_MODEL", "gpt-4o-mini-tts"))
+    tts_voice: str = field(default_factory=lambda: _env("OPENAI_TTS_VOICE", "sage"))
+    # gpt-4o TTS models take a delivery instruction. Without one, Malayalam text tends to be
+    # read with an American accent (the same problem Gemini TTS had without ml-IN).
+    tts_instructions: str = field(
+        default_factory=lambda: _env(
+            "OPENAI_TTS_INSTRUCTIONS",
+            "Speak in Malayalam with a natural Kerala accent, like a friendly science teacher in Kerala "
+            "explaining to Plus One students. Pronounce the English science words the way a teacher in "
+            "Kerala would. Read the text exactly as written.",
+        )
+    )
+    # "off" sends no reasoning_effort (for models that do not accept it).
+    reasoning_effort: Optional[str] = field(
+        default_factory=lambda: None
+        if _env("OPENAI_REASONING_EFFORT", "low").lower() == "off"
+        else _env("OPENAI_REASONING_EFFORT", "low")
+    )
+    base_url: str = field(default_factory=lambda: _env("OPENAI_BASE_URL", "https://api.openai.com/v1"))
+    timeout_seconds: float = field(default_factory=lambda: float(_env("OPENAI_TIMEOUT_SECONDS", "60")))
+    # Reasoning models spend part of this on hidden reasoning; Malayalam JSON is token-heavy.
+    max_output_tokens: int = field(default_factory=lambda: int(_env("OPENAI_MAX_OUTPUT_TOKENS", "16000")))
+
+
+def ai_provider() -> str:
+    """Which service answers the learning and speech routes: "openai" or "gemini".
+
+    AI_PROVIDER wins; without it, OpenAI is used when OPENAI_API_KEY is set."""
+    raw = os.getenv("AI_PROVIDER", "").strip().lower()
+    if raw in {"openai", "gemini"}:
+        return raw
+    return "openai" if os.getenv("OPENAI_API_KEY", "").strip() else "gemini"
+
+
+def tts_provider() -> str:
+    """Which service reads explanations aloud. TTS_PROVIDER wins; default is AI_PROVIDER."""
+    raw = os.getenv("TTS_PROVIDER", "").strip().lower()
+    return raw if raw in {"openai", "gemini"} else ai_provider()

@@ -1,7 +1,8 @@
 """HTTP routes for /api/learning/* and /api/speech/* (Developer 2).
 
 Responses use the shared {success, data, error} envelope from app.schemas.
-Gemini failures become 502, a missing key becomes 503.
+AI_PROVIDER picks OpenAI or Gemini (TTS_PROVIDER can differ for speech).
+AI service failures become 502, a missing key becomes 503.
 """
 
 import base64
@@ -14,8 +15,9 @@ from starlette.concurrency import run_in_threadpool
 
 from app.schemas import Envelope, ok
 
-from .config import get_learning_config
+from .config import OpenAIConfig, ai_provider, get_learning_config, tts_provider
 from .gemini import SUPPORTED_AUDIO, GeminiClient, GeminiError, GeminiNotConfigured, LLM
+from .openai_client import OpenAIClient
 from .schemas import (
     AdaptRequest,
     AdaptResponse,
@@ -41,10 +43,38 @@ router = APIRouter(prefix="/api/learning", tags=["learning"])
 speech_router = APIRouter(prefix="/api/speech", tags=["speech"])
 
 
+def _client_for(provider: str) -> LLM:
+    if provider == "openai":
+        return OpenAIClient(OpenAIConfig())
+    return GeminiClient(get_learning_config())
+
+
+class _SplitSpeech:
+    """Text and transcription from one provider, speech synthesis from another
+    (TTS_PROVIDER differs from AI_PROVIDER, for example to keep Gemini's Malayalam voice)."""
+
+    def __init__(self, main: LLM, speech: LLM) -> None:
+        self._main = main
+        self._speech = speech
+
+    def generate_json(self, **kwargs):
+        return self._main.generate_json(**kwargs)
+
+    def transcribe(self, audio: bytes, mime_type: str) -> str:
+        return self._main.transcribe(audio, mime_type)
+
+    def synthesize(self, text: str, voice=None) -> bytes:
+        return self._speech.synthesize(text, voice)
+
+
 def get_llm() -> LLM:
-    """Dependency factory. Tests override this with a fake."""
+    """Dependency factory: the client for AI_PROVIDER (OpenAI or Gemini). Tests override this with a fake."""
     try:
-        return GeminiClient(get_learning_config())
+        main = _client_for(ai_provider())
+        speech_provider = tts_provider()
+        if speech_provider != ai_provider():
+            return _SplitSpeech(main, _client_for(speech_provider))
+        return main
     except GeminiNotConfigured as exc:
         raise HTTPException(status_code=503, detail="The AI service is not configured on the server.") from exc
 

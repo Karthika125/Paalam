@@ -29,6 +29,8 @@ backend/app/main.py    (one change outside my folder, see below)
 
 The one edit in a file I do not own: in `backend/app/main.py` I mounted the two routers at the integration point Karthika left for me (an import line and `include_router` for `learning_router` and `speech_router`). I changed nothing else there. The earlier stub endpoint, `dev.py` and the fixtures file were removed because the real service replaces them.
 
+**Update 2027-01-01: the backend now uses OpenAI.** The Gemini key's free-tier quota failed a 104-page PDF and some speech requests, so learning, speech and textbook embeddings switched to OpenAI (`gpt-5.4-mini`, `gpt-4o-transcribe`, `gpt-4o-mini-tts`, `text-embedding-3-small`). Add `OPENAI_API_KEY` to your `backend/.env` (see `.env.example`). Gemini still works with `AI_PROVIDER=gemini`, and chapters processed with Gemini keep searching with Gemini. No API contract changed.
+
 Test status: `pytest` in `backend/` runs the whole backend, textbook and learning, and passes offline. On 2026-12-25 every learning and speech endpoint was also run against live Gemini with `backend/scripts/smoke_live.py`, including a rendered page image through OCR, retrieve and explain; all calls succeeded in 2 to 7 seconds each (offline pack about 5 s). The default models had to change: `gemini-2.5-flash` is retired for new keys, so text now uses `gemini-3.5-flash-lite` and speech output uses `gemini-3.8-flash-lite-tts`. If your `backend/.env` was copied from an older `.env.example`, update `GEMINI_MODEL`, `GEMINI_TTS_MODEL` and set `GEMINI_THINKING_BUDGET=off`.
 
 ## 2. The shared contract

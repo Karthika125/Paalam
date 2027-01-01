@@ -9,7 +9,7 @@
 #   2. the CloudFormation stack "paalam": VPC, subnet, route table, internet gateway,
 #      security group, IAM role and instance profile, EC2 server and its disk,
 #      Elastic IP, Cloudflare prefix list and S3 bucket
-#   3. the SSM parameter /paalam/gemini-api-key (created outside the stack)
+#   3. the SSM parameters /paalam/gemini-api-key and /paalam/openai-api-key (created outside the stack)
 # Nothing else in the account is touched: every step targets these names only.
 set -euo pipefail
 # Git Bash on Windows rewrites arguments that start with "/" into Windows paths; turn that off.
@@ -18,6 +18,7 @@ export MSYS_NO_PATHCONV=1
 STACK=paalam
 REGION=ap-southeast-2
 PARAM=/paalam/gemini-api-key
+OPENAI_PARAM=/paalam/openai-api-key
 # The AWS account these scripts may touch: PAALAM_AWS_ACCOUNT, or the account id in
 # deploy/aws/.account (git-ignored, so the public repo does not publish it).
 EXPECTED_ACCOUNT=${PAALAM_AWS_ACCOUNT:-$(tr -d ' \r\n' < "$(dirname "$0")/.account" 2>/dev/null || true)}
@@ -52,10 +53,12 @@ else
   echo "== Stack $STACK does not exist"
 fi
 
-if aws_ ssm get-parameter --name "$PARAM" >/dev/null 2>&1; then
-  echo "== Deleting SSM parameter $PARAM"
-  aws_ ssm delete-parameter --name "$PARAM"
-fi
+for param in "$PARAM" "$OPENAI_PARAM"; do
+  if aws_ ssm get-parameter --name "$param" >/dev/null 2>&1; then
+    echo "== Deleting SSM parameter $param"
+    aws_ ssm delete-parameter --name "$param"
+  fi
+done
 
 echo "== Checking for leftovers tagged Project=paalam"
 LEFT=$(
