@@ -183,6 +183,34 @@ def test_synthesize_wraps_pcm_in_wav():
         assert f.readframes(100) == pcm
 
 
+def _speech_config_sent(monkeypatch, language_env):
+    """Build a client with GEMINI_TTS_LANGUAGE set (or unset) and return the speechConfig it sends."""
+    if language_env is None:
+        monkeypatch.delenv("GEMINI_TTS_LANGUAGE", raising=False)
+    else:
+        monkeypatch.setenv("GEMINI_TTS_LANGUAGE", language_env)
+    reply = {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "audio/L16;rate=24000",
+                                                                  "data": base64.b64encode(b"\x00\x00").decode()}}]}}]}
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=reply)
+
+    make_client(handler).synthesize("ഹലോ")
+    return seen["body"]["generationConfig"]["speechConfig"]
+
+
+def test_speech_is_requested_in_malayalam_by_default(monkeypatch):
+    # Without it the model read Malayalam with an English accent (live check 2027-01-01).
+    assert _speech_config_sent(monkeypatch, None)["languageCode"] == "ml-IN"
+
+
+def test_speech_language_can_be_changed_or_turned_off(monkeypatch):
+    assert _speech_config_sent(monkeypatch, "en-IN")["languageCode"] == "en-IN"
+    assert "languageCode" not in _speech_config_sent(monkeypatch, "off")
+
+
 def test_unreadable_200_body_is_a_gemini_error():
     handler = lambda r: httpx.Response(200, content=b"<html>proxy error</html>")
     with pytest.raises(GeminiError, match="unreadable"):

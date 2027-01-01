@@ -254,14 +254,14 @@ class GeminiClient:
         return "".join(part.get("text", "") for part in self._parts(payload)).strip()
 
     def synthesize(self, text: str, voice: Optional[str] = None) -> bytes:
+        speech_config: dict = {
+            "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice or self.config.tts_voice}}
+        }
+        if self.config.tts_language:
+            speech_config["languageCode"] = self.config.tts_language
         body = {
             "contents": [{"role": "user", "parts": [{"text": text}]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice or self.config.tts_voice}}
-                },
-            },
+            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech_config},
         }
         payload = self._post(self.config.tts_model, body)
         for part in self._parts(payload):

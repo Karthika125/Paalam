@@ -33,6 +33,14 @@ class LearningConfig:
     tts_model: str = field(default_factory=lambda: _env("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts"))
     stt_model: str = field(default_factory=lambda: _env("GEMINI_STT_MODEL", _env("GEMINI_MODEL", DEFAULT_MODEL)))
     tts_voice: str = field(default_factory=lambda: _env("GEMINI_TTS_VOICE", "Kore"))
+    # Without a language code the TTS model read mixed Malayalam/English text with an English
+    # accent and garbled or skipped the Malayalam (checked live 2027-01-01). "ml-IN" gives
+    # Malayalam speech with English terms said the Kerala way. "off" sends no language code.
+    tts_language: Optional[str] = field(
+        default_factory=lambda: None
+        if _env("GEMINI_TTS_LANGUAGE", "ml-IN").lower() == "off"
+        else _env("GEMINI_TTS_LANGUAGE", "ml-IN")
+    )
     base_url: str = field(
         default_factory=lambda: _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")
     )

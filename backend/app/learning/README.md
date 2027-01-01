@@ -48,7 +48,7 @@ Errors: 422 bad request, 503 no `GEMINI_API_KEY` on the server, 502 the AI call 
 
 ## Environment (backend/.env, never committed)
 
-`GEMINI_API_KEY` (required for AI routes), `GEMINI_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_STT_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_BUDGET` (default `off` = not sent; a number only for models that accept it), `GEMINI_THINKING_LEVEL` (Gemini 3 models: `minimal`, `low`, `medium`, `high`; default `off`; used instead of the budget when set), `LEARNING_MAX_CONTEXT_CHARS`, `SPEECH_MAX_AUDIO_MB`.
+`GEMINI_API_KEY` (required for AI routes), `GEMINI_MODEL`, `GEMINI_TTS_MODEL`, `GEMINI_STT_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_TTS_LANGUAGE` (default `ml-IN`; without it speech had an English accent; `off` sends none), `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_THINKING_BUDGET` (default `off` = not sent; a number only for models that accept it), `GEMINI_THINKING_LEVEL` (Gemini 3 models: `minimal`, `low`, `medium`, `high`; default `off`; used instead of the budget when set), `LEARNING_MAX_CONTEXT_CHARS`, `SPEECH_MAX_AUDIO_MB`.
 
 Defaults checked against a live key on 2026-12-25:
 - Text and speech-to-text: `gemini-3.5-flash-lite` (2 to 7 s per call). `gemini-2.5-flash` is retired for new keys (404). `gemini-3.8-flash` works but took 30 to 45 s per call. `gemini-3.5-flash-lite` rejects `thinkingBudget: 0`, which is why nothing is sent by default.
