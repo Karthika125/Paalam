@@ -1,4 +1,4 @@
-"""Embedding generation services (Gemini API + clearly labeled local fallback)."""
+"""Embedding generation services (OpenAI or Gemini APIs, plus a clearly labeled local fallback)."""
 
 from collections import Counter
 import json
@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 from typing import Optional, Protocol
 
 import httpx
@@ -216,6 +217,113 @@ class GeminiEmbeddingService:
             )
 
 
+class OpenAIEmbeddingService:
+    """Dense semantic embeddings from the OpenAI REST API (text-embedding-3-small by default).
+
+    Chosen with TEXTBOOK_EMBEDDING_BACKEND=openai, or by "auto" when OPENAI_API_KEY is set.
+    Chapters indexed with another backend keep using it: each chapter records its backend."""
+
+    backend_name = "openai"
+    _STATE_FILE = "embedding_state.json"
+    _BATCH_SIZE = 100
+    _RETRY_STATUS = {429, 500, 502, 503, 504}
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "text-embedding-3-small",
+        base_url: str = "https://api.openai.com/v1",
+        timeout: float = 30.0,
+        client: Optional[httpx.Client] = None,
+        sleep=None,
+    ) -> None:
+        if not api_key:
+            raise EmbeddingConfigError(
+                "OPENAI_API_KEY is not configured. Set OPENAI_API_KEY or choose another TEXTBOOK_EMBEDDING_BACKEND."
+            )
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._client = client
+        self._sleep = sleep or time.sleep
+
+    def _embed(self, inputs: list[str]) -> list[list[float]]:
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        payload = {"model": self.model, "input": inputs}
+        last = "unknown error"
+        for attempt in range(4):
+            resp = None
+            try:
+                if self._client is not None:
+                    resp = self._client.post(f"{self.base_url}/embeddings", headers=headers, json=payload, timeout=self.timeout)
+                else:
+                    with httpx.Client(timeout=self.timeout) as client:
+                        resp = client.post(f"{self.base_url}/embeddings", headers=headers, json=payload)
+            except httpx.HTTPError as exc:
+                last = f"network error: {exc.__class__.__name__}"
+            else:
+                if resp.status_code == 200:
+                    break
+                last = f"HTTP {resp.status_code}: {resp.text[:240]}"
+                if resp.status_code not in self._RETRY_STATUS:
+                    raise EmbeddingServiceError(f"OpenAI embedding API returned {last}")
+            if attempt < 3:
+                # Rate limits need a real pause; honour Retry-After up to 20 s.
+                retry_after = resp.headers.get("retry-after", "") if resp is not None else ""
+                try:
+                    delay = min(float(retry_after), 20.0)
+                except ValueError:
+                    delay = 2.0 * (attempt + 1)
+                self._sleep(delay)
+        else:
+            raise EmbeddingServiceError(f"OpenAI embedding API failed after retries ({last}).")
+        try:
+            data = resp.json().get("data")
+        except ValueError as exc:
+            raise EmbeddingServiceError("OpenAI embedding API returned invalid JSON.") from exc
+        if not isinstance(data, list) or len(data) != len(inputs):
+            raise EmbeddingServiceError("OpenAI embedding API returned an unexpected payload.")
+        ordered = sorted(data, key=lambda item: item.get("index", 0) if isinstance(item, dict) else 0)
+        vectors = []
+        for item in ordered:
+            values = item.get("embedding") if isinstance(item, dict) else None
+            if not isinstance(values, list) or not values:
+                raise EmbeddingServiceError("OpenAI embedding response missing vector values.")
+            vectors.append(values)
+        return vectors
+
+    def embed_documents(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 0), dtype=np.float32)
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self._BATCH_SIZE):
+            vectors.extend(self._embed(texts[start : start + self._BATCH_SIZE]))
+        return _l2_normalize_rows(np.array(vectors, dtype=np.float32))
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return _l2_normalize_rows(np.array(self._embed([text])[0], dtype=np.float32))
+
+    def save_state(self, directory: Path) -> None:
+        _atomic_write_json(directory / self._STATE_FILE, {"backend": self.backend_name, "model": self.model})
+
+    def load_state(self, directory: Path) -> None:
+        path = directory / self._STATE_FILE
+        if not path.exists():
+            raise EmbeddingServiceError(f"Missing OpenAI embedding metadata in {directory}.")
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            raise EmbeddingServiceError(f"Corrupted embedding metadata in {directory}.") from exc
+        stored_model = str(meta.get("model", "")).strip()
+        if stored_model and stored_model != self.model:
+            raise EmbeddingModelMismatchError(
+                f"Chapter index was built with OpenAI model '{stored_model}', "
+                f"but OPENAI_EMBEDDING_MODEL is '{self.model}'. "
+                "Restore the matching model or reprocess the chapter."
+            )
+
+
 class LocalTfidfEmbeddingService:
     """Offline lexical TF-IDF fallback embedder (no API key required).
 
@@ -307,9 +415,14 @@ def build_embedding_service(
             api_key=config.gemini_api_key,
             model=config.gemini_embedding_model,
         )
+    if backend == "openai":
+        return OpenAIEmbeddingService(api_key=config.openai_api_key, model=config.openai_embedding_model)
     if backend == "local_tfidf":
         return LocalTfidfEmbeddingService()
     if backend == "auto":
+        # OpenAI first when its key is set, then Gemini, then the offline fallback.
+        if config.openai_api_key:
+            return OpenAIEmbeddingService(api_key=config.openai_api_key, model=config.openai_embedding_model)
         if config.gemini_api_key:
             return GeminiEmbeddingService(
                 api_key=config.gemini_api_key,
@@ -318,5 +431,5 @@ def build_embedding_service(
         return LocalTfidfEmbeddingService()
 
     raise EmbeddingConfigError(
-        f"Unsupported embedding backend '{backend}'. Choose 'auto', 'gemini', or 'local_tfidf'."
+        f"Unsupported embedding backend '{backend}'. Choose 'auto', 'openai', 'gemini', or 'local_tfidf'."
     )

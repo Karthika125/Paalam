@@ -198,6 +198,7 @@ def test_prompts_focus_on_the_question_and_forbid_greetings_and_extra_claims():
     assert "Focus on this topic or question" in llm.prompts[0]
     assert "Do not greet the student" in SYSTEM
     assert "Do not add general knowledge" in SYSTEM
+    assert "Never mention \"the context\"" in SYSTEM
 
 
 # --- balanced recap must be Malayalam, not English with glosses (live run 2026-12-31) --

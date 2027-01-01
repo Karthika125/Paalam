@@ -64,7 +64,7 @@ API server on AWS (FastAPI, Python)
    |-- learning:  explain, summarise, examples, quiz, grading, offline packs
    |-- speech:    speech-to-text and text-to-speech
    v
-Google Gemini API (text, embeddings, speech)
+OpenAI API (text, embeddings, speech); Google Gemini as a switchable fallback
 ```
 
 | Part | Technology |
@@ -72,9 +72,9 @@ Google Gemini API (text, embeddings, speech)
 | Frontend | React, Vite, TypeScript, Tailwind CSS; a PWA with a service worker and IndexedDB for offline lessons |
 | Backend | Python, FastAPI |
 | OCR | RapidOCR (Tesseract optional); PDF pages through pypdf |
-| Retrieval | Gemini embeddings (`gemini-embedding-001`) with FAISS; a local TF-IDF fallback without a key |
-| AI | Gemini `gemini-3.5-flash-lite` for explanations, quizzes and grading |
-| Speech | Gemini speech-to-text and text-to-speech (Malayalam, `ml-IN`) |
+| Retrieval | OpenAI embeddings (`text-embedding-3-small`) with FAISS; Gemini embeddings or a local TF-IDF fallback otherwise |
+| AI | OpenAI `gpt-5.4-mini` for explanations, quizzes and grading; Gemini `gemini-3.5-flash-lite` with `AI_PROVIDER=gemini` |
+| Speech | OpenAI `gpt-4o-transcribe` (voice questions) and `gpt-4o-mini-tts` with a Kerala-accent instruction (Listen); Gemini speech with `TTS_PROVIDER=gemini` |
 | Hosting | Cloudflare Pages (app); AWS EC2 in one CloudFormation stack (API) |
 
 ## Repository
@@ -123,4 +123,4 @@ No API key? Turn on **Demo Fixtures (Mock Mode)** under Controls to use built-in
 - **Teacher review** of generated material is planned, not built.
 - **Single server:** the API runs on one server and keeps uploaded pages on its disk. This is fine for a pilot, but not for many schools at once.
 - **Speech:** Malayalam speech quality varies between requests.
-- **AI quota:** the Gemini key is on the free tier, so a burst of use (for example a 100-page PDF, which is embedded paragraph by paragraph) can hit its per-minute limit. Scan single pages or short PDFs, or move the key to a paid tier.
+- **Large PDFs:** a whole textbook (100+ pages) is embedded paragraph by paragraph and takes a while; rate limits are retried, but single pages or short PDFs are the intended use.

@@ -17,7 +17,9 @@ SYSTEM = (
     "6. Do not greet the student or add opening or closing pleasantries (no \"Hello\", \"ഹലോ\", "
     "\"കൂട്ടുകാരേ\"). Start directly with the science.\n"
     "7. Every summary sentence, key point and takeaway must state something the context says. Do not add "
-    "general knowledge, even if it is true."
+    "general knowledge, even if it is true.\n"
+    "8. Speak to the student about the science and the textbook. Never mention \"the context\", \"the passage\" "
+    "or these instructions."
 )
 
 BALANCE = {

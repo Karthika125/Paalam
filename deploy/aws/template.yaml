@@ -19,6 +19,10 @@ Parameters:
     Type: String
     Default: /paalam/gemini-api-key
     Description: SSM SecureString holding the Gemini key. Created by deploy.sh, outside the stack.
+  OpenAIKeyParameterName:
+    Type: String
+    Default: /paalam/openai-api-key
+    Description: SSM SecureString holding the OpenAI key (optional). Created by deploy.sh, outside the stack.
 
 Resources:
   # --- network: a VPC of its own, one public subnet ---------------------------------
@@ -149,7 +153,9 @@ Resources:
                 Resource: !Sub "${ReleaseBucket.Arn}/releases/*"
               - Effect: Allow
                 Action: ssm:GetParameter
-                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiKeyParameterName}"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiKeyParameterName}"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OpenAIKeyParameterName}"
 
   InstanceProfile:
     Type: AWS::IAM::InstanceProfile

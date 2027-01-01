@@ -42,6 +42,10 @@ class TextbookConfig:
     gemini_embedding_model: str = field(
         default_factory=lambda: os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001").strip()
     )
+    openai_api_key: str = field(default_factory=lambda: os.getenv("OPENAI_API_KEY", "").strip())
+    openai_embedding_model: str = field(
+        default_factory=lambda: os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small").strip()
+    )
     gemini_min_score: float = field(default_factory=lambda: float(os.getenv("TEXTBOOK_GEMINI_MIN_SCORE", "0.0")))
     ocr_word_split: bool = field(
         default_factory=lambda: os.getenv("TEXTBOOK_OCR_WORD_SPLIT", "true").strip().lower() not in {"0", "false", "no"}
