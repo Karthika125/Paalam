@@ -1,0 +1,2 @@
+# The AWS account id the scripts may touch (kept out of the public repo).
+.account
