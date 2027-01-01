@@ -1,0 +1,10 @@
+# Cloudflare Pages project for the Paalam app (deploy with deploy/cloudflare/deploy.sh).
+# functions/api/[[path]].js forwards /api/* to the API on AWS at API_ORIGIN.
+name = "paalam"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-12-01"
+
+[vars]
+# ApiOrigin output of the "paalam" CloudFormation stack (deploy/aws/). The server's
+# firewall only admits Cloudflare's IP ranges, so this address is not a secret.
+API_ORIGIN = "http://ec2-54-66-4-120.ap-southeast-2.compute.amazonaws.com:8080"

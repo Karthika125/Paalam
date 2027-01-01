@@ -1,0 +1,267 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Paalam API (hackathon prototype). The app is served by Cloudflare Pages, whose /api
+  function forwards to this server. Everything Paalam uses in AWS is in this one stack,
+  isolated from anything else in the account: its own VPC, subnet, security group,
+  prefix list, IAM role, EC2 server, Elastic IP and S3 bucket. Deleting the stack removes
+  all of it (see deploy/aws/destroy.sh, which also empties the bucket and removes the one
+  SSM parameter that lives outside the stack).
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.small
+    Description: 2 GB RAM is the minimum for OCR (RapidOCR + onnxruntime) plus FAISS.
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  GeminiKeyParameterName:
+    Type: String
+    Default: /paalam/gemini-api-key
+    Description: SSM SecureString holding the Gemini key. Created by deploy.sh, outside the stack.
+
+Resources:
+  # --- network: a VPC of its own, one public subnet ---------------------------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: paalam-vpc }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: paalam-igw }]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: paalam-public-subnet }]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: paalam-rt }]
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref RouteTable
+
+  # --- firewall: only Cloudflare can reach the API port; no SSH at all ---------------
+  # Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4, checked
+  # 2027-01-01). deploy.sh warns if the published list changes.
+  CloudflarePrefixList:
+    Type: AWS::EC2::PrefixList
+    Properties:
+      PrefixListName: paalam-cloudflare-ipv4
+      AddressFamily: IPv4
+      MaxEntries: 20
+      Entries:
+        - { Cidr: 173.245.48.0/20 }
+        - { Cidr: 103.21.244.0/22 }
+        - { Cidr: 103.22.200.0/22 }
+        - { Cidr: 103.31.4.0/22 }
+        - { Cidr: 141.101.64.0/18 }
+        - { Cidr: 108.162.192.0/18 }
+        - { Cidr: 190.93.240.0/20 }
+        - { Cidr: 188.114.96.0/20 }
+        - { Cidr: 197.234.240.0/22 }
+        - { Cidr: 198.41.128.0/17 }
+        - { Cidr: 162.158.0.0/15 }
+        - { Cidr: 104.16.0.0/13 }
+        - { Cidr: 104.24.0.0/14 }
+        - { Cidr: 172.64.0.0/13 }
+        - { Cidr: 131.0.72.0/22 }
+      Tags: [{ Key: Name, Value: paalam-cloudflare-ipv4 }]
+
+  ApiSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: paalam-api-sg
+      # Port 8080: Cloudflare Workers can only fetch plain HTTP on a few ports (80, 8080, ...).
+      GroupDescription: Paalam API, reachable only from Cloudflare on port 8080
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourcePrefixListId: !Ref CloudflarePrefixList
+          Description: Cloudflare IPv4 ranges
+      Tags: [{ Key: Name, Value: paalam-api-sg }]
+
+  # --- storage: backend releases for the server to install ---------------------------
+  ReleaseBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+
+  # --- server role: read its release and the Gemini key; managed through SSM ---------
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: paalam-instance
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${ReleaseBucket.Arn}/releases/*"
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiKeyParameterName}"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # --- the API server ---------------------------------------------------------------
+  ApiInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref ApiSecurityGroup]
+      IamInstanceProfile: !Ref InstanceProfile
+      MetadataOptions: { HttpTokens: required }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 20, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags: [{ Key: Name, Value: paalam-api }]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # No "set -x": the update script handles the Gemini key and must not echo it.
+          set -euo pipefail
+          dnf install -y python3.11 python3.11-pip mesa-libGL glib2 tar gzip
+          # 2 GB swap so OCR spikes do not get the process killed on a 2 GB server.
+          if [ ! -f /swapfile ]; then
+            dd if=/dev/zero of=/swapfile bs=1M count=2048 && chmod 600 /swapfile
+            mkswap /swapfile && swapon /swapfile && echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
+          fi
+          id paalam >/dev/null 2>&1 || useradd --system --home-dir /opt/paalam --shell /sbin/nologin paalam
+          mkdir -p /opt/paalam/bin /opt/paalam/data
+
+          cat > /opt/paalam/bin/update.sh <<'UPDATE'
+          #!/bin/bash
+          # Install the latest release from S3 and restart the API. Run by deploy.sh through SSM.
+          set -euo pipefail
+          REGION=${AWS::Region}
+          BUCKET=${ReleaseBucket}
+          PARAM=${GeminiKeyParameterName}
+          cd /opt/paalam
+          aws s3 cp "s3://$BUCKET/releases/backend.tar.gz" /tmp/backend.tar.gz --region "$REGION" --only-show-errors
+          rm -rf backend.new && mkdir backend.new
+          tar -xzf /tmp/backend.tar.gz -C backend.new
+          [ -d venv ] || python3.11 -m venv venv
+          venv/bin/pip install -q --upgrade pip
+          venv/bin/pip install -q -r backend.new/requirements-textbook.txt -r backend.new/requirements-learning.txt
+          KEY=$(aws ssm get-parameter --name "$PARAM" --with-decryption --query Parameter.Value --output text --region "$REGION")
+          umask 077
+          {
+            echo "GEMINI_API_KEY=$KEY"
+            grep -v -E '^(GEMINI_API_KEY|TEXTBOOK_DATA_DIR)=' backend.new/.env.example
+            echo "TEXTBOOK_DATA_DIR=/opt/paalam/data"
+          } > backend.new/.env
+          unset KEY
+          rm -rf backend.old
+          [ -d backend ] && mv backend backend.old
+          mv backend.new backend
+          chown -R paalam:paalam /opt/paalam
+          systemctl restart paalam
+          echo "paalam release installed"
+          UPDATE
+          chmod 700 /opt/paalam/bin/update.sh
+
+          cat > /etc/systemd/system/paalam.service <<'UNIT'
+          [Unit]
+          Description=Paalam API
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          User=paalam
+          WorkingDirectory=/opt/paalam/backend
+          # One worker: textbook processing uses in-process locks.
+          ExecStart=/opt/paalam/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080 --workers 1 --proxy-headers --forwarded-allow-ips=*
+          Restart=always
+          RestartSec=3
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload
+          systemctl enable paalam
+
+          # deploy.sh uploads the first release while the stack is still being created.
+          for i in $(seq 1 240); do
+            aws s3api head-object --bucket ${ReleaseBucket} --key releases/backend.tar.gz --region ${AWS::Region} >/dev/null 2>&1 && break
+            sleep 15
+          done
+          /opt/paalam/bin/update.sh
+
+  # A fixed public IP, so the address Cloudflare forwards to never changes.
+  ApiEip:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref ApiInstance
+      Tags: [{ Key: Name, Value: paalam-api-eip }]
+
+Outputs:
+  # Cloudflare Workers cannot fetch a bare IP address, so use the EC2 public DNS name.
+  ApiOrigin:
+    Description: Set as API_ORIGIN in the Cloudflare Pages project.
+    Value: !Sub
+      - "http://ec2-${Dashed}.${AWS::Region}.compute.amazonaws.com:8080"
+      - Dashed: !Join ["-", !Split [".", !Ref ApiEip]]
+  BucketName:
+    Value: !Ref ReleaseBucket
+  InstanceId:
+    Value: !Ref ApiInstance
+  VpcId:
+    Value: !Ref Vpc
