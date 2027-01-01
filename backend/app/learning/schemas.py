@@ -64,6 +64,13 @@ class ConceptVisual(BaseModel):
 # --- learning requests -------------------------------------------------------
 
 
+class GlossaryTerm(BaseModel):
+    """An English term and the Malayalam word the lesson already uses for it."""
+
+    english: str = Field(min_length=1, max_length=80)
+    malayalam: str = Field(min_length=1, max_length=120)
+
+
 class LearningRequest(BaseModel):
     """Textbook context for a topic. Filled from POST /api/textbook/retrieve:
     `data.content` becomes `textbook_context`, `data.sources` is passed through.
@@ -77,6 +84,10 @@ class LearningRequest(BaseModel):
     sources: list[SourceRef] = Field(default_factory=list)
     learning_level: LearningLevel = "beginner"
     language_balance: LanguageBalance = "balanced"
+    # Optional: the key terms from this topic's explanation. Summary, examples, concept map and
+    # quiz then use the same Malayalam word for each term instead of translating it afresh
+    # (seen live: one term got three different Malayalam words on three screens).
+    glossary: list[GlossaryTerm] = Field(default_factory=list, max_length=30)
 
 
 class QuizGenerateRequest(LearningRequest):

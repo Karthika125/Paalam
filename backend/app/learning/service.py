@@ -3,7 +3,7 @@
 import re
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
-from typing import Callable, Literal, TypeVar
+from typing import Callable, Literal, Optional, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -114,12 +114,35 @@ def _require_mostly_malayalam(req: LearningRequest, items: list[str], label: str
 _TAKEAWAY_LABEL = re.compile(r"^\s*(?:takeaway|key takeaway)\s*[:\-]\s*", re.IGNORECASE)
 
 
+# A number the model put in front of a step ("1. ", "2) ", "(3) ", "Step 1: ", "ഘട്ടം 1:"). The app
+# numbers steps itself, so these showed as "1  1. ..." (seen live). Not "1.5 times" or "3-4".
+_STEP_NUMBER = re.compile(r"^\s*(?:(?:step|ഘട്ടം)\s*\d{1,2}\s*[.):\-]?|\(?\d{1,2}\s*[.):\-](?!\d))\s*", re.IGNORECASE)
+
+
+def _without_step_number(step: str) -> str:
+    rest = _STEP_NUMBER.sub("", step, count=1)
+    return rest if rest.strip() else step
+
+
 def _without_label(example: WorkedExample) -> WorkedExample:
-    """The model sometimes starts the takeaway with its own "Takeaway:" label, which the
-    frontend already shows, giving "Takeaway: Takeaway: ..." (seen live)."""
+    """Remove labels the frontend already shows: a "Takeaway:" prefix on the takeaway
+    ("Takeaway: Takeaway: ..." was seen live) and the model's own step numbers."""
     if example.takeaway:
         example.takeaway = _TAKEAWAY_LABEL.sub("", example.takeaway).strip() or None
+    example.steps = [_without_step_number(step) for step in example.steps]
     return example
+
+
+def _with_glossary(visual: Optional[ConceptVisual], glossary: list) -> Optional[ConceptVisual]:
+    """Give concept-map nodes the Malayalam word the lesson already uses for the same term."""
+    if visual is None or not glossary:
+        return visual
+    by_english = {term.english.strip().lower(): term.malayalam for term in glossary}
+    for node in visual.nodes:
+        malayalam = by_english.get(node.label_en.strip().lower())
+        if malayalam:
+            node.label_ml = malayalam
+    return visual
 
 
 # A greeting at the very start, up to three words, ending in punctuation. Seen live:
@@ -261,7 +284,7 @@ class LearningService:
         return ExamplesResponse(
             topic=req.topic,
             examples=[_without_label(example) for example in draft.examples],
-            concept_visual=draft.concept_visual,
+            concept_visual=_with_glossary(draft.concept_visual, req.glossary),
             sources=req.sources,
             grounded=True,
         )

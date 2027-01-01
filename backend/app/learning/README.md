@@ -35,6 +35,7 @@ Errors: 422 bad request, 503 no `GEMINI_API_KEY` on the server, 502 the AI call 
 - Empty `textbook_context` (retrieve found nothing) returns `grounded: false` immediately, with no AI call. Long context is trimmed to `LEARNING_MAX_CONTEXT_CHARS`.
 - A quiz must have exactly the requested number of questions and short answers, or it is regenerated once and then fails with 502.
 - Question ids sent to `/quiz/evaluate` must be unique, and each question answered at most once.
+- Requests may include `glossary`: up to 30 `{english, malayalam}` pairs, normally the explanation's key terms. Summary, examples, concept map and quiz then use exactly those Malayalam words, and concept-map labels are set from it in code, so a term keeps one Malayalam word across screens. The model's own step numbers ("1. ", "Step 1:") are removed, since the app numbers steps.
 - An explanation with no Malayalam script is rejected and regenerated.
 - Malayalam script is checked in every AI answer (`script_check.py`): underscores between syllables are removed, and Latin letters inside a Malayalam word (for example "കോEll") cause one regeneration. Both glitches were seen live with `gemini-3.5-flash-lite`; a script rule in every prompt now prevents them in most runs.
 - Words in any script other than Malayalam and English also cause one regeneration (seen live: the Russian word "Здесь" in a Malayalam sentence). Greek letters, µ, Å, accented names and H₂O-style digits are allowed.

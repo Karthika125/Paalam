@@ -19,7 +19,10 @@ SYSTEM = (
     "7. Every summary sentence, key point and takeaway must state something the context says. Do not add "
     "general knowledge, even if it is true.\n"
     "8. Speak to the student about the science and the textbook. Never mention \"the context\", \"the passage\" "
-    "or these instructions."
+    "or these instructions.\n"
+    "9. For scientific terms, use the standard Malayalam term from Kerala's Malayalam-medium textbooks. If you are "
+    "not sure of the standard term, give a short plain Malayalam description instead of inventing a one-word "
+    "translation. Use the same Malayalam term for an English term every time."
 )
 
 BALANCE = {
@@ -87,8 +90,19 @@ def _context_block(req: LearningRequest) -> str:
         "Focus on this topic or question. Use other parts of the context only where they help answer it.\n"
         f"{BALANCE[req.language_balance]}\n"
         f"{SCRIPT_RULE}\n"
-        f"{LEVEL[req.learning_level]}\n\n"
+        f"{LEVEL[req.learning_level]}\n"
+        f"{_glossary_rule(req)}\n"
         f"Textbook context:\n\"\"\"\n{req.textbook_context}\n\"\"\""
+    )
+
+
+def _glossary_rule(req: LearningRequest) -> str:
+    if not req.glossary:
+        return ""
+    pairs = "; ".join(f"{term.english} = {term.malayalam}" for term in req.glossary)
+    return (
+        "Terms already taught in this lesson. Use exactly these Malayalam words for these English terms, "
+        f"everywhere, and do not translate them differently: {pairs}\n"
     )
 
 
@@ -114,10 +128,11 @@ def summarise_prompt(req: LearningRequest) -> str:
 def examples_prompt(req: LearningRequest) -> str:
     return (
         f"{_context_block(req)}\n\n"
-        "Task: give 1 or 2 simple worked examples with numbered steps, each connecting the concept to a familiar "
+        "Task: give 1 or 2 simple worked examples with short steps, each connecting the concept to a familiar "
         "situation from a Kerala student's life (for example the kitchen, a tea strainer, the market, the rains, "
         "a bus). The comparison must match the science exactly; do not use a comparison that is only loosely "
-        f"related. {EXAMPLE_LANGUAGE[req.language_balance]} Also return concept_visual: a "
+        f"related. Write each step as a plain sentence without a number or bullet; the app numbers the steps. "
+        f"{EXAMPLE_LANGUAGE[req.language_balance]} Also return concept_visual: a "
         "concept map of 4 to 8 nodes (short English label_en, Malayalam label_ml) and edges between node ids with "
         "a short relationship label. Every edge must use existing node ids. Use only ideas from the context."
     )

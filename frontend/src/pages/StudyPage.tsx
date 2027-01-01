@@ -174,6 +174,7 @@ export function StudyPage({
         language_balance: profile.language_balance,
       },
       askedQuestion,
+      explainData?.grounded ? explainData.key_terms : undefined,
     );
 
     try {
@@ -211,6 +212,7 @@ export function StudyPage({
           language_balance: profile.language_balance,
         },
         askedQuestion,
+        explainData?.grounded ? explainData.key_terms : undefined,
       );
       const pack = await buildOfflinePack({ ...req, num_questions: 3, short_answer_count: 1 });
 
