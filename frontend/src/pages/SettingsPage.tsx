@@ -25,6 +25,11 @@ export function SettingsPage({
   const [healthStatus, setHealthStatus] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [clearedMsg, setClearedMsg] = useState<string | null>(null);
+  // Developer tools (API endpoint, health ping, Mock Mode) are hidden on the live site.
+  // They show in local development, with ?dev=1 in the URL (a presenter's backup switch
+  // to demo fixtures), or while Mock Mode is on so it can always be turned off again.
+  const showDevTools =
+    import.meta.env.DEV || new URLSearchParams(window.location.search).has("dev") || mockMode;
 
   const handleHealthCheck = async () => {
     setError(null);
@@ -43,7 +48,7 @@ export function SettingsPage({
   const handleClear = async () => {
     setClearedMsg(null);
     await onClearOfflineData();
-    setClearedMsg("Local IndexedDB cache cleared.");
+    setClearedMsg("Saved chapters and lessons on this device were cleared.");
   };
 
   return (
@@ -114,13 +119,17 @@ export function SettingsPage({
         </div>
       </section>
 
-      {/* Backend connection ledger */}
+      {/* Backend connection ledger (developer tools) */}
+      {showDevTools && (
       <section className="surface-porcelain animate-rise-delay-2 divide-y divide-hairline rounded-[2rem] p-6 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-5">
           <div>
             <h2 className="font-display text-2xl text-ink">API Endpoint</h2>
             <p className="font-mono-meta mt-1 text-xs text-ink-subtle">
-              {API_BASE_URL || "Same-origin proxy (/api → localhost:8000)"}
+              {API_BASE_URL ||
+                (import.meta.env.DEV
+                  ? "Same-origin proxy (/api → localhost:8000)"
+                  : "Same-origin /api (forwarded to the Paalam API)")}
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -175,12 +184,15 @@ export function SettingsPage({
             />
           </button>
         </div>
+      </section>
+      )}
 
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-5">
+      <section className="surface-porcelain animate-rise-delay-2 rounded-[2rem] p-6 sm:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-sm font-semibold text-ink">Browser Offline Cache</p>
+            <p className="text-sm font-semibold text-ink">Reset this device</p>
             <p className="text-xs text-ink-muted">
-              Clears IndexedDB chapter index and archived lesson packs (server files stay untouched).
+              Removes saved chapters and Vault lessons from this browser. Uploaded textbook pages stay on the server.
             </p>
             {clearedMsg && (
               <p className="font-mono-meta mt-1 text-[11px] text-jade">{clearedMsg}</p>
@@ -192,7 +204,7 @@ export function SettingsPage({
             className="inline-flex items-center gap-1.5 rounded-full border border-crimson/25 bg-crimson-soft px-4 py-2 text-xs font-medium text-crimson transition hover:bg-crimson hover:text-porcelain"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Clear cache
+            Reset
           </button>
         </div>
       </section>
