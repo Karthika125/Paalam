@@ -142,12 +142,19 @@ export interface ConceptVisual {
   edges: VisualEdge[];
 }
 
+export interface GlossaryTerm {
+  english: string;
+  malayalam: string;
+}
+
 export interface LearningRequest {
   topic: string;
   textbook_context: string;
   sources: SourceRef[];
   learning_level: LearningLevel;
   language_balance: LanguageBalance;
+  /** Key terms from this topic's explanation, so later views reuse the same Malayalam words. */
+  glossary?: GlossaryTerm[];
 }
 
 export interface QuizGenerateRequest extends LearningRequest {
